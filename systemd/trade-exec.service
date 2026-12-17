@@ -1,0 +1,26 @@
+# User unit for trade-exec. Install (README, "Set up on a home computer", step 4):
+#   sed "s#%h/trade-exec#$PWD#" systemd/trade-exec.service > ~/.config/systemd/user/trade-exec.service
+# Reads config.json in WorkingDirectory (the settings) and .env there (the exchange keys only).
+# Real money needs "mode": "live" in config.json and --live added to ExecStart, both on purpose
+# (README, "Before real money").
+# Node from nvm or fnm is not on systemd's PATH: add its folder with `systemctl --user edit
+# trade-exec` (README, "Set up on a home computer", step 4).
+[Unit]
+Description=trade-exec: the paper engine's trades on exchange sub-accounts
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/trade-exec
+ExecStart=/usr/bin/env pnpm start
+Restart=on-failure
+RestartSec=10
+# 78: a setting or a sub-account a person must fix (the log names it): not restarted.
+RestartPreventExitStatus=78
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target

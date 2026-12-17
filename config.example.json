@@ -1,0 +1,25 @@
+{
+  "name": "home",
+  "mode": "dry",
+  "exchange": "blofin",
+  "enginePublicKey": "MCowBQYDK2VwAyEAFyd0mVvTqS4/If+E+RTIKkf69bHSDuOMy1dqbF3XmyE=",
+  "traders": [
+    { "name": "raizel", "strategy": "one-r-and-out" },
+    { "name": "ryukxbt", "strategy": "copy-him" }
+  ],
+  "host": "127.0.0.1",
+  "port": 8797,
+  "publicUrl": null,
+  "ipFamily": "ipv6",
+  "sourceAddress": null,
+  "stateFile": null,
+  "reconcileSeconds": 10,
+  "snapshotStaleSeconds": 90,
+  "maxEntryAgeSeconds": 300,
+  "maxMarginShare": 0.5,
+  "closeJoinSeconds": 30,
+  "crossCap": 0.003,
+  "entryChaseSeconds": 60,
+  "entryChaseMax": 0.002,
+  "dryEquity": 1000
+}

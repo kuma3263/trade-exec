@@ -1,0 +1,36 @@
+{
+  "name": "trade-exec",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Copies the paper engine's trades onto exchange sub-accounts (BloFin or Bybit), one sub-account per trader, from signed state snapshots the engine pushes over HTTPS. No database.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts serve",
+    "check": "tsx src/main.ts check",
+    "status": "tsx src/main.ts status",
+    "setup-accounts": "tsx src/main.ts setup",
+    "conformance": "tsx src/main.ts conformance",
+    "verify": "tsx src/main.ts verify",
+    "ready": "tsx src/main.ts ready",
+    "config-from-env": "tsx src/main.ts config-from-env",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "decimal.js": "10.6.0",
+    "dotenv": "17.4.2",
+    "hono": "4.13.17",
+    "undici": "8.14.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

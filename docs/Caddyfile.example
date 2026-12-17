@@ -1,0 +1,23 @@
+# Caddy in front of trade-exec: HTTPS with a certificate Caddy gets and renews itself.
+# Copy to /etc/caddy/Caddyfile, put your own name in place of exec.example.com (its DNS A record
+# must point at this machine), then `sudo systemctl reload caddy`. Ports 80 and 443 open; 8797 never.
+
+exec.example.com {
+	# Only the service's own routes; everything else is refused.
+	@exec path /health /v1/*
+	handle @exec {
+		reverse_proxy 127.0.0.1:8797
+	}
+	handle {
+		respond 404
+	}
+
+	# A snapshot is a few kilobytes: nothing bigger gets through.
+	request_body {
+		max_size 1MB
+	}
+
+	log {
+		output file /var/log/caddy/trade-exec.log
+	}
+}

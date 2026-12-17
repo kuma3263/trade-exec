@@ -1,0 +1,20 @@
+node_modules/
+coverage/
+*.tsbuildinfo
+
+# The secrets (exchange keys) live in .env, and each machine's settings in config.json: neither is
+# committed. The examples are.
+.env
+.env.*
+!.env.example
+config.json
+
+# The runner's own state (state.json), if kept inside the repo.
+state/
+
+# The first attempt (a venue process inside localLambdas): kept on the owner's machine for
+# reference, not shared.
+reference/
+
+# Each person's own Claude Code settings. The shared ones are .claude/settings.json.
+.claude/settings.local.json
