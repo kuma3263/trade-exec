@@ -8,8 +8,9 @@
  *
  * - `placeEntry` LIMIT: an entry at his price (post-only ones kept off the other side of the book).
  *   OPEN: an entry at the market, as a post-only limit at the book, moved with it for up to a
- *   minute. Both sized to the sub-account (the paper size × its equity ÷ the paper book's), with the
- *   stop attached to the order itself, so the exchange protects the fill the moment it happens.
+ *   minute. Both sized by this copy (`sizing.ts`: its equity, the trader's riskPercent, his R, the
+ *   entry and the stop; never the paper's size), with the stop attached to the order itself, so the
+ *   exchange protects the fill the moment it happens.
  * - `moveStop`: the new stop is placed first; the old one is cancelled only once the new is live.
  *   On a resting entry, the stop attached to it is moved. Past the price already: closed, crossing
  *   the spread with a limit.
@@ -21,10 +22,11 @@
 
 import type { Account, ExecContext } from './account';
 import type { Direction } from './contract';
-import { d, Dec, plain, ZERO } from './decimal';
+import { d, Dec, floorTo, plain, ZERO } from './decimal';
 import { DuplicateClientId, isRefusal } from './exchange/errors';
 import { coinOf, contractsFor, priceOn } from './exchange/instruments';
 import type { Exchange } from './exchange/types';
+import { riskSize } from './sizing';
 import type { DesiredRow } from './store';
 import { sleep as realSleep } from './util';
 import { advance, derivedId, priceAtMarket, type Orders, type Step } from './working';
@@ -51,13 +53,14 @@ export interface EntryArgs {
   id: string;
   price?: string;
   postOnly: boolean;
-  /** Paper coins to enter. */
-  size: string;
   leverage: number;
   stop: string;
-  /** The paper book's equity: the sub-account enters `size × its equity ÷ bookEquity`. */
-  bookEquity: string;
-  /** OPEN: the engine's price, which the entry is not chased far from. */
+  /**
+   * His risk in R (the snapshot's `risk`): the entry is sized from it, the sub-account's equity and the trader's
+   * `riskPercent` (`sizing.ts`), never from the paper book's size. Absent from an engine before 2026-12-17: refused.
+   */
+  risk?: string;
+  /** OPEN: the engine's price, which the entry is sized from and not chased far from. */
   anchor?: string;
   /** What the coin's row says once it is placed: the paper position or entry it follows. */
   positionKey: string | null;
@@ -75,6 +78,12 @@ export interface EntryOutcome {
   orders: Orders;
 }
 
+/**
+ * The entry's fee, kept free beside its margin when the size is fitted to the room the sub-account has:
+ * 0.1% of its value, above every registered exchange's taker fee (BloFin's 0.06%).
+ */
+const ENTRY_FEE_ROOM = d('0.001');
+
 /** Places an entry. A refusal (too small, past its stop, the exchange said no) is an outcome; a failure that may have reached the exchange throws. */
 export async function placeEntry(account: Account, ctx: ExecContext, args: EntryArgs): Promise<EntryOutcome> {
   const orders: Orders = [];
@@ -86,25 +95,37 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
   const what = args.kind === 'LIMIT' ? 'limit entry' : 'entry at the market';
 
   // Everything the checks need, read at once: one round trip instead of five.
-  const [positions, pending, spec, { equity }, ticker] = await Promise.all([
+  const [positions, pending, spec, { equity, available }, ticker] = await Promise.all([
     client.positions(instId), client.openOrders(instId), account.instruments.get(instId), client.balance(), client.ticker(instId),
   ]);
   // A copy never adds to a position (the owner's rule, 2026-12-11): an entry opens one, or nothing.
   if (positions[0]) return refused('the sub-account already holds a position on this coin');
   if (pending.some(order => !order.reduceOnly)) return refused('an entry already rests on this coin');
   if (args.leverage > spec.maxLeverage) return refused(`the exchange allows at most ${spec.maxLeverage}x on ${instId}`);
-  const bookEquity = d(args.bookEquity);
-  if (!bookEquity.gt(0)) return refused('the paper book has no equity to scale from');
-  const scale = d(equity).div(bookEquity);
-  const coin = d(args.size).mul(scale);
-  const contracts = contractsFor(spec, coin);
-  const coinName = instId.replace(/-USDT$/, '');
-  if (contracts.isZero()) {
-    return refused(`too small for the exchange: ${plain(coin.toDecimalPlaces(8))} ${coinName} (the paper's ${args.size} × ${scale.toFixed(4)}) is under the minimum of ${plain(coinOf(spec, spec.minSize))}`);
-  }
   const last = d(ticker.last);
   const stop = priceOn(spec, d(args.stop));
   if (long ? last.lte(stop) : last.gte(stop)) return refused(`the price ${ticker.last} is already past the stop ${stop}`);
+
+  // Its own size (the owner's rule of 2026-12-17: from this sub-account's equity and settings, the entry,
+  // the stop and his R; never from the paper book's size or equity): the size whose stop hit costs the
+  // trader's riskPercent of the equity × his R, fees and the stop's slippage included.
+  if (args.risk === undefined) return refused('the engine sent no risk for this trade (an engine from before 2026-12-17), so its size can\'t be worked out here');
+  const hisRisk = Dec.min(d(args.risk), d(1));
+  if (!hisRisk.gt(0)) return refused(`the engine sent a risk of ${args.risk}R`);
+  if (!d(equity).gt(0)) return refused(`the sub-account has no equity to risk (${equity} USDT)`);
+  const from = args.kind === 'LIMIT' ? args.price : args.anchor;
+  if (!from) return refused('no price to size it from');
+  if (long ? d(from).lte(stop) : d(from).gte(stop)) return refused(`the entry ${from} is not ${long ? 'above' : 'below'} the stop ${stop}`);
+  const coinName = instId.replace(/-USDT$/, '');
+  const percent = account.riskPercent;
+  const sized = riskSize({
+    equity: d(equity), riskPercent: percent, risk: hisRisk, direction, coin: coinName, price: d(from), stop: d(stop), maker: args.kind === 'OPEN' || args.postOnly, costs: ctx.costs,
+  });
+  const riskText = `${sized.budget.toFixed(2)} USDT at its stop (${plain(percent)}% of the sub-account's ${d(equity).toFixed(2)} USDT${hisRisk.eq(1) ? '' : ` × his ${plain(hisRisk)}R`})`;
+  let contracts = contractsFor(spec, sized.coins);
+  if (contracts.isZero()) {
+    return refused(`too small for the exchange: risking ${riskText} buys ${plain(sized.coins.toDecimalPlaces(8))} ${coinName}, under its minimum of ${plain(coinOf(spec, spec.minSize))}`);
+  }
 
   let orderType: 'limit' | 'post_only';
   let price: string;
@@ -122,15 +143,30 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     price = priceAtMarket(spec, side, ticker, 'join', ctx.limits.crossCap);
   }
   if (long ? d(price).lte(stop) : d(price).gte(stop)) return refused(`the entry ${price} is not ${long ? 'above' : 'below'} the stop ${stop}`);
-  const margin = coinOf(spec, contracts).mul(d(price)).div(args.leverage);
-  if (margin.gt(d(equity).mul(ctx.limits.maxMarginShare))) {
-    return refused(`its margin, ${margin.toFixed(2)} USDT, is over ${ctx.limits.maxMarginShare.mul(100).toString()}% of the sub-account's ${d(equity).toFixed(2)} USDT`);
+  // Its margin and entry fee come out of the room the sub-account has: at most maxMarginShare of its
+  // equity, and no more than is available. A size over it is shrunk to fit, so it risks less than it
+  // was sized for, never more; refused only when not even the smallest size fits (2026-12-17: a risk
+  // multiple can ask a small sub-account for more than it holds).
+  const perContract = coinOf(spec, d(1)).mul(d(price)).mul(d(1).div(args.leverage).plus(ENTRY_FEE_ROOM));
+  const cap = d(equity).mul(ctx.limits.maxMarginShare);
+  const room = Dec.min(cap, d(available));
+  const roomText = room.eq(cap)
+    ? `${ctx.limits.maxMarginShare.mul(100).toString()}% of the sub-account's ${d(equity).toFixed(2)} USDT (maxMarginShare)`
+    : `the ${d(available).toFixed(2)} USDT available in the sub-account`;
+  let shrunk = '';
+  if (contracts.mul(perContract).gt(room)) {
+    const fits = floorTo(Dec.max(ZERO, room).div(perContract), spec.lotSize);
+    if (fits.lt(spec.minSize)) {
+      return refused(`its margin and fee, ${contracts.mul(perContract).toFixed(2)} USDT, are more than ${roomText}, and even the smallest entry (${plain(spec.minSize)} contract${spec.minSize.eq(1) ? '' : 's'}, ${spec.minSize.mul(perContract).toFixed(2)} USDT) doesn't fit`);
+    }
+    shrunk = `; shrunk from ${plain(contracts)} contracts to fit ${roomText}, so it risks less than it was sized for`;
+    contracts = fits;
   }
   if (account.leverage.get(instId) !== args.leverage) {
     await client.setLeverage(instId, args.leverage);
     account.leverage.set(instId, args.leverage);
   }
-  const sizeText = `${plain(contracts)} contracts (${plain(coinOf(spec, contracts))} ${coinName}, the paper's ${args.size} × ${scale.toFixed(4)})`;
+  const sizeText = `${plain(contracts)} contracts (${plain(coinOf(spec, contracts))} ${coinName}, sized to risk ${riskText}${shrunk})`;
 
   // What the sub-account should hold, saved before the order goes, so the reconciler knows the stop of any fill.
   const now = ctx.now();

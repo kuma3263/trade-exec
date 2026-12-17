@@ -7,6 +7,13 @@ run your own copy, on your own machine, with your own exchange keys. Nobody else
 and the engine can't move money out of your account: it can only tell your copy what the books
 look like.
 
+**No warranty, and not advice.** This is free software under the MIT licence ([LICENSE](LICENSE)),
+provided as is, with no warranty of any kind. Nothing here, in the engine's trades or from its owner
+is financial advice. Futures trading with leverage can lose some or all of what you put in, and a
+stop can fill worse than its price, an exchange can go down, and software has bugs. You run your copy
+with your own keys and your own money, at your own risk, and whether you may use an exchange from
+where you live is for you to check.
+
 - **Your choices**: which traders to follow (any of the ones the engine follows), and for each one
   his strategy: `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)). They go in
   `config.json`; `.env` holds only your exchange keys.
@@ -39,6 +46,7 @@ AI agents: read `AGENTS.md` first.
 10. [Settings](#settings)
 11. [Commands and API](#commands-and-api)
 12. [When it won't start](#when-it-wont-start)
+13. [Licence](#licence)
 
 ## The strategies
 
@@ -62,13 +70,38 @@ sub-account before the engine's own gets its take-profit at once (the one its st
 His close is a limit that joins the order book first (the maker fee) and crosses the spread only
 if it hasn't filled after `closeJoinSeconds`; a close by the engine's stop crosses at once.
 
-**Sizes**: the engine's paper size × your sub-account's equity ÷ the paper account's equity. A limit
-entry is sized from the call as the engine planned it; the engine's own entry, sized a bar later, can
-come out a little different, and your copy keeps what it entered, so a part the trader takes later is
-the same share of it. The engine's accounts risk about 1% of the account per trade (less when the trader says so), so a
-sub-account funded with 500 USDT risks about 5 USDT a trade. An order under the exchange's minimum
-size is not placed (the copy reports it). No entry uses more than `maxMarginShare` (half) of the
-sub-account as margin.
+**Sizes**: your copy works out each entry's size itself, from your sub-account and the trade the
+engine sends: its entry (or the engine's price, for an entry at the market), its stop, and the
+trader's risk in R. A full-size trade of his (his 1R) risks your `riskPercent` of the sub-account's
+equity at its stop, fees and the stop's slippage included (it allows the exchanges' standard fees,
+0.02% maker and 0.06% taker, and a stop filling 0.05% past its price on BTC and ETH, 0.15% on other
+coins). When he says "risking 0.5R", it risks half of that. The engine's own position sizes and
+balance play no part in it. After the entry, his partial closes are taken as the
+same share of what your copy entered. An order under the exchange's minimum size is not placed (the
+copy reports it).
+
+**Your risk per trade** (`"riskPercent"` on each trader, required): the % of his sub-account a
+full-size trade of his risks at its stop, above 0 and at most 30. On a 300 USDT sub-account:
+
+| `riskPercent` | A full-size trade risks | His "risking 0.5R" risks |
+| --- | --- | --- |
+| 1 | about 3 USDT | about 1.50 USDT |
+| 3 | about 9 USDT | about 4.50 USDT |
+| 10 | about 30 USDT | about 15 USDT |
+
+His R only lowers it: a call he says nothing about, or one he calls more than 1R, is a full-size
+trade. An entry worked at a worse price than the engine's never risks more than it was sized for. The
+stop-loss and leverage are the engine's: a higher percentage means a bigger position and more margin,
+not a looser stop. Each open trade risks its own share, so three full-size trades open at once at 3%
+risk 9% of the sub-account together.
+
+No entry uses more than `maxMarginShare` (half) of the sub-account as margin, nor more than it has
+available (positions and resting entries hold some). An entry over that is made smaller to fit, and
+risks less than it was sized for; one where not even the exchange's smallest size fits is not placed.
+The margin an entry needs is about `riskPercent` ÷ (the stop's distance × the leverage) of the
+sub-account: at 3% with a stop 2% away at 5x leverage, 30%; at 10%, all of it, so it goes in at half
+its size. The higher the percentage, the more trades are made smaller this way: raising
+`maxMarginShare` (at most 1) lets them in whole, and leaves less for the next trade.
 
 ## Exchanges
 
@@ -262,10 +295,13 @@ the engine's:
 
 ```json
 "traders": [
-  { "name": "raizel", "strategy": "one-r-and-out" },
-  { "name": "ryukxbt", "strategy": "copy-him" }
+  { "name": "raizel", "strategy": "one-r-and-out", "riskPercent": 1 },
+  { "name": "ryukxbt", "strategy": "copy-him", "riskPercent": 3 }
 ]
 ```
+
+`riskPercent` is required for each trader: the % of his sub-account a full-size trade of his risks at
+its stop ([Your risk per trade](#the-strategies)).
 
 Then open `.env` and put in each of those traders' demo keys ([Keys and
 secrets](#keys-and-secrets)). Check it:
@@ -359,7 +395,7 @@ Near the exchange, and never one the exchange refuses:
 
 | `"exchange"` | Region | Why |
 | --- | --- | --- |
-| `blofin` | Tokyo (`ap-northeast-1`) | BloFin doesn't say where its servers are, and its API sits behind Cloudflare. Measured from Edmonton on 2026-12-17, a price read took about 138 ms, about 105 ms of it beyond Cloudflare's Vancouver edge: the distance to Tokyo |
+| `blofin` | Tokyo (`ap-northeast-1`) | BloFin doesn't say where its servers are, and its API sits behind Cloudflare. Measured from western Canada on 2026-12-17, a price read took about 138 ms, about 105 ms of it beyond Cloudflare's Vancouver edge: the distance to Tokyo |
 | `bybit` | Singapore (`ap-southeast-1`) | Bybit answers fastest there in published measurements (10 ms), and refuses US datacenter addresses |
 
 Near the exchange, not near the engine (in western Canada): the engine's snapshot crosses its
@@ -470,7 +506,9 @@ the last one came and that the engine follows each of your traders.
 - **`request refused … not signed` in the log just after `pnpm ready`**: that is its own test that
   `/v1` reaches your copy. Expected.
 - **Any other `request refused`**: a snapshot's signature didn't check out: `enginePublicKey` is not
-  the engine's (ask its owner), or this machine's clock is more than 30 seconds off.
+  the engine's (ask its owner), or this machine's clock is more than 30 seconds off. On the open
+  internet, scanners send unsigned requests too: those are refused and logged at most once a minute
+  (`notLoggedSinceLast` counts the rest), so a few a day with `why` `not signed` are nothing to fix.
 
 From then on each answer your copy sends back tells the engine which traders it follows and each
 one's strategy, each sub-account's state and equity, and everything your copy did since the last
@@ -529,7 +567,7 @@ problem at once, a misspelt field included.
 
 | Field | What |
 | --- | --- |
-| `traders` | Required: the traders you follow, each `{ "name": …, "strategy": … }`. `name` as the engine writes it (`raizel`, `trader-phantom`); `strategy` `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)). At most 32, each one the engine follows, each with his own sub-account and key in `.env`, none twice |
+| `traders` | Required: the traders you follow, each `{ "name": …, "strategy": …, "riskPercent": … }`. `name` as the engine writes it (`raizel`, `trader-phantom`); `strategy` `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)); and `riskPercent`, the % of his sub-account a full-size trade of his risks at its stop (required, above 0 and at most 30: "Your risk per trade" under [The strategies](#the-strategies)). At most 32, each one the engine follows, each with his own sub-account and key in `.env`, none twice |
 | `enginePublicKey` | Required: the engine's public key (not a secret). `config.example.json` has it; change it only if the engine's owner gives you another |
 | `mode` | `dry` (default: simulated sub-accounts in the process, priced from the exchange's public data; no keys), `demo`, `live` |
 | `exchange` | `blofin` (default) or `bybit` ([Exchanges](#exchanges)) |
@@ -542,10 +580,10 @@ problem at once, a misspelt field included.
 | `reconcileSeconds` | Default 10: how often each sub-account is checked against its book. Each trader costs about 36 requests a minute at 10 s, and BloFin allows 500 a minute from one IP address (Bybit more): `pnpm check` says when to raise it |
 | `snapshotStaleSeconds` | Default 90: no new entries once the newest snapshot is older |
 | `maxEntryAgeSeconds` | Default 300: a position the engine opened longer ago is not entered |
-| `maxMarginShare` | Default 0.5: the most of the sub-account's equity one entry may use as margin |
+| `maxMarginShare` | Default 0.5: the most of the sub-account's equity one entry may use as margin. An entry over it (or over what is available) is made smaller to fit |
 | `closeJoinSeconds` | Default 30: a close rests at the best price (maker fee) this long, then crosses the spread |
 | `crossCap` | Default 0.003: a limit crossing the spread goes at most 0.3% past the best price (0.0001 to 0.05) |
-| `entryChaseSeconds` | Default 60: an entry at the market price follows the book this long, then is given up. However far it follows, it never risks more than the paper's 1R: at a worse price than the paper's it buys fewer contracts |
+| `entryChaseSeconds` | Default 60: an entry at the market price follows the book this long, then is given up. However far it follows, it never risks more than it was sized for: at a worse price than the engine's it buys fewer contracts |
 | `entryChaseMax` | Default 0.002: ...or once the price is 0.2% past the engine's (0.0001 to 0.05) |
 | `dryEquity` | Default 1000: each simulated sub-account's balance in dry mode |
 
@@ -574,7 +612,7 @@ Every `/v1` route needs the engine's signature (Ed25519, `src/auth.ts`); `/healt
 | --- | --- |
 | `GET /health` | Up, and every sub-account checked in the last 2 minutes |
 | `PUT /v1/snapshot` | The engine's books → `{ name, taken, seq, exchange, accounts, errors }`, each account with its trader's `strategy` |
-| `GET /v1/status` | Per sub-account: its strategy, ready, halted, followed by the engine, its book in the last snapshot, last check |
+| `GET /v1/status` | Per sub-account: its strategy and `riskPercent`, ready, halted, followed by the engine, its book in the last snapshot, last check |
 | `GET /v1/events?after=N&limit=200` | What the copy did: orders, fills, positions, protection, halts, errors (the last 1,000, in memory; each is in the log too) |
 | `GET /v1/positions` | What each sub-account holds now (and its strategy), with its stops and resting orders |
 | `POST /v1/halt` `{ trader?, reason }` | No new entries (exits still run) |
@@ -589,6 +627,10 @@ must fix (systemd then leaves it stopped), naming every problem at once:
 | --- | --- |
 | `no settings: …config.json does not exist` | `cp config.example.json config.json` and fill it in |
 | `traders[0] (raizel): strategy "…" must be …` | Give that trader `one-r-and-out` or `copy-him` |
+| `traders[0] (raizel): riskPercent is missing` | Give that trader the % of his sub-account a full-size trade of his may risk: `"riskPercent": 1` |
+| `traders[0] (raizel): riskPercent … must be above 0 and at most 30` | A number, not in quotes: `"riskPercent": 3` |
+| `traders.0: Unrecognized key: "riskMultiple"` | A setting that lasted a day (2026-12-17): replace it with `"riskPercent"`, the same number (2 was 2%) |
+| `shrunk from … contracts to fit …` | The entry needed more margin than `maxMarginShare` of the sub-account, or than it had available, so it went in smaller. Usual with a high `riskPercent` |
 | `enginePublicKey: empty` | Put the engine's public key in `config.json`, from the engine's owner |
 | `Unrecognized key: "…"` | A misspelt field in `config.json` ([Settings](#settings) lists them) |
 | `.env or the environment still sets EXEC_…` | Move each named setting into `config.json` (the message names the field) and delete it from `.env` |
@@ -618,3 +660,7 @@ says so. Adding or removing a trader also takes a restart.
 exchange but BloFin it says whether the update changed the exchange's client, which then needs the
 suite again before the copy starts), then `systemctl --user restart trade-exec` and `pnpm ready`. Open
 positions keep their stop-loss on the exchange while it restarts, and the state file carries on.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE). Provided as is, with no warranty.

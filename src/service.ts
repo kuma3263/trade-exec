@@ -24,6 +24,8 @@ export interface AccountStatus {
   trader: string;
   /** The engine's book his sub-account copies. */
   strategy: StrategyName;
+  /** The % of its equity a full-size trade of his risks at its stop (`riskPercent` in the config). */
+  riskPercent: string;
   ready: boolean;
   notReady: string | null;
   halted: string | null;
@@ -205,7 +207,7 @@ export class ExecService {
 
   async status(): Promise<AccountStatus[]> {
     return Promise.all([...this.accounts.values()].map(async account => ({
-      trader: account.trader, strategy: account.strategy, ready: account.notReady === null, notReady: account.notReady, halted: await this.ctx.store.halted(account.trader),
+      trader: account.trader, strategy: account.strategy, riskPercent: account.riskPercent.toString(), ready: account.notReady === null, notReady: account.notReady, halted: await this.ctx.store.halted(account.trader),
       lastReconcileAt: account.lastReconcileAt, lastError: account.lastError,
       followed: account.followed, inSnapshot: Boolean(this.latest?.snapshot.traders[account.trader]?.[account.strategy]), noBook: account.noBook,
       positions: account.lastPositions?.size ?? 0, equity: account.equity,

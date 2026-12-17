@@ -21,7 +21,7 @@ import { world } from './helpers';
 const ENGINE_KEY = publicKeyOf(generateKeyPairSync('ed25519').privateKey);
 
 const settingsOf = (over: Record<string, unknown> = {}): Settings => loadSettings({
-  name: 'alice', mode: 'demo', enginePublicKey: ENGINE_KEY, traders: [{ name: 'raizel', strategy: 'one-r-and-out' }, { name: 'ryukxbt', strategy: 'copy-him' }], ...over,
+  name: 'alice', mode: 'demo', enginePublicKey: ENGINE_KEY, traders: [{ name: 'raizel', strategy: 'one-r-and-out', riskPercent: 1 }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: 1 }], ...over,
 }, { env: {} });
 
 /** The world outside, as each test says it is: commands by their whole line, pages by `<family>:<url>` (or the url alone). */

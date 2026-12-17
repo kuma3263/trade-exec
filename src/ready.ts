@@ -28,7 +28,7 @@ import { Resolver } from 'node:dns/promises';
 import dns from 'node:dns';
 import net from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
-import type { Settings } from './config';
+import { riskText, type Settings } from './config';
 import { d } from './decimal';
 import type { ExchangeFactory } from './exchange/types';
 import { familyLabel, type IpFamily } from './net';
@@ -105,7 +105,7 @@ export function settingsChecks(
   given: { publicKey: string | null; exampleKey: string | null; proofs: Proofs; proofsFile: string; nodeVersion: string; fingerprint?: string }
 ): Check[] {
   const checks: Check[] = [];
-  const traders = settings.traders.map(trader => `${trader.name} (${trader.strategy})`).join(', ');
+  const traders = settings.traders.map(trader => `${trader.name} (${trader.strategy}${riskText(trader.riskPercent)})`).join(', ');
   checks.push(ok(`${settings.file ?? 'the settings'}: ${settings.mode} on ${factory.label}, as "${settings.name}", following ${traders}`));
   if (settings.mode === 'dry') checks.push(info('dry mode trades nothing: the engine\'s owner can connect your copy now, and you move to demo when your keys are in'));
   if (given.exampleKey && given.publicKey !== given.exampleKey) checks.push(warn('enginePublicKey is not the one config.example.json comes with: right only if the engine\'s owner sent you another (else every snapshot is refused)'));

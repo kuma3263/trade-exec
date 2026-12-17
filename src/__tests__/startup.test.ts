@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { newAccount, type Account } from '../account';
 import { publicKeyOf } from '../auth';
 import { buildAccounts } from '../build';
-import { configFromEnv, loadConfig, loadSettings } from '../config';
+import { configFromEnv, loadConfig, loadSettings, MAX_RISK_PERCENT } from '../config';
+import { d } from '../decimal';
 import { ConfigError, MAX_TRADERS, REPO_ROOT } from '../env';
 import { Instruments } from '../exchange/instruments';
 import { connectAccount } from '../exchange/registry';
@@ -32,7 +33,7 @@ const run = (fakes: Record<string, FakeBlofin>, mode: 'demo' | 'live' = 'live') 
 const ENGINE_KEY = publicKeyOf(generateKeyPairSync('ed25519').privateKey);
 const base = {
   enginePublicKey: ENGINE_KEY,
-  traders: [{ name: 'raizel', strategy: 'one-r-and-out' }, { name: 'ryukxbt', strategy: 'copy-him' }],
+  traders: [{ name: 'raizel', strategy: 'one-r-and-out', riskPercent: 1 }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: 1 }],
 };
 /** Checks settings with no leftover variables in the environment. */
 const check = (raw: unknown, env: NodeJS.ProcessEnv = {}) => loadSettings(raw, { env });
@@ -51,11 +52,27 @@ describe('the settings, from the JSON config', () => {
     const settings = check(base);
     expect(settings).toMatchObject({
       mode: 'dry', exchange: 'blofin', host: '127.0.0.1', port: 8797, reconcileMs: 10_000, stateFile: null,
-      traders: [{ name: 'raizel', strategy: 'one-r-and-out' }, { name: 'ryukxbt', strategy: 'copy-him' }],
+      traders: [{ name: 'raizel', strategy: 'one-r-and-out', riskPercent: d(1) }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: d(1) }],
     });
     expect(settings.publicKey.asymmetricKeyType).toBe('ed25519');
     expect(settings.maxMarginShare.toString()).toBe('0.5');
     expect(settings.entryChaseMax.toString()).toBe('0.002');
+  });
+
+  it('takes a risk per trade for each trader, required, and refuses one that is no risk or past 30%', () => {
+    const traders = (list: unknown[]) => ({ ...base, traders: list });
+    const read = check(traders([{ name: 'raizel', strategy: 'one-r-and-out', riskPercent: 3 }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: 0.5 }])).traders;
+    expect(read.map(row => [row.name, row.riskPercent.toString()])).toEqual([['raizel', '3'], ['ryukxbt', '0.5']]);
+    expect(MAX_RISK_PERCENT).toBe(30);
+    expect(check(traders([{ name: 'raizel', strategy: 'copy-him', riskPercent: 30 }])).traders[0].riskPercent.toString()).toBe('30');
+    expect(problemsOf(traders([{ name: 'raizel', strategy: 'copy-him' }]))).toMatch(/traders\[0\] \(raizel\): riskPercent is missing: the % of his sub-account a full-size trade of his risks at its stop/);
+    for (const bad of [0, -1, 30.5, 300]) {
+      expect(problemsOf(traders([{ name: 'raizel', strategy: 'copy-him', riskPercent: bad }]))).toMatch(new RegExp(`traders\\[0\\] \\(raizel\\): riskPercent ${bad} must be above 0 and at most 30`));
+    }
+    expect(problemsOf(traders([{ name: 'raizel', strategy: 'copy-him', riskPercent: '3' }]))).toMatch(/riskPercent/);
+    // The multiple it replaced, and a misspelling, are refused by name.
+    expect(problemsOf(traders([{ name: 'raizel', strategy: 'copy-him', riskPercent: 1, riskMultiple: 3 }]))).toMatch(/riskMultiple/);
+    expect(problemsOf(traders([{ name: 'raizel', strategy: 'copy-him', risk: 3.5 }]))).toMatch(/risk/);
   });
 
   it('connects over IPv6 unless the config says IPv4, and takes nothing else', () => {
@@ -78,15 +95,15 @@ describe('the settings, from the JSON config', () => {
 
   it('needs a strategy for every trader, one of the two the engine sends', () => {
     expect(problemsOf({ ...base, traders: [{ name: 'raizel' }] })).toMatch(/traders\.0\.strategy/);
-    expect(problemsOf({ ...base, traders: [{ name: 'raizel', strategy: 'ladder' }] })).toMatch(/traders\[0\] \(raizel\): strategy "ladder" must be one-r-and-out \(all out at 1R\) or copy-him \(copy the trader exactly\)/);
+    expect(problemsOf({ ...base, traders: [{ name: 'raizel', strategy: 'ladder', riskPercent: 1 }] })).toMatch(/traders\[0\] \(raizel\): strategy "ladder" must be one-r-and-out \(all out at 1R\) or copy-him \(copy the trader exactly\)/);
   });
 
   it('checks the traders: at least one, each a name the engine writes, none twice, at most 32', () => {
     expect(problemsOf({ ...base, traders: [] })).toMatch(/traders: names no trader/);
     expect(problemsOf({ enginePublicKey: ENGINE_KEY })).toMatch(/traders: not set/);
-    expect(problemsOf({ ...base, traders: [{ name: 'Ryuk XBT', strategy: 'copy-him' }] })).toMatch(/"Ryuk XBT" is not a trader name/);
-    expect(problemsOf({ ...base, traders: [{ name: 'raizel', strategy: 'copy-him' }, { name: 'raizel', strategy: 'one-r-and-out' }] })).toMatch(/raizel named twice \(one sub-account follows one strategy\)/);
-    const many = Array.from({ length: MAX_TRADERS + 1 }, (_, i) => ({ name: `t${i}`, strategy: 'copy-him' }));
+    expect(problemsOf({ ...base, traders: [{ name: 'Ryuk XBT', strategy: 'copy-him', riskPercent: 1 }] })).toMatch(/"Ryuk XBT" is not a trader name/);
+    expect(problemsOf({ ...base, traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'one-r-and-out', riskPercent: 1 }] })).toMatch(/raizel named twice \(one sub-account follows one strategy\)/);
+    const many = Array.from({ length: MAX_TRADERS + 1 }, (_, i) => ({ name: `t${i}`, strategy: 'copy-him', riskPercent: 1 }));
     expect(problemsOf({ ...base, traders: many })).toMatch(/33 traders, at most 32/);
   });
 
@@ -97,9 +114,9 @@ describe('the settings, from the JSON config', () => {
   });
 
   it('names every problem at once, as a setting a person must fix', () => {
-    const text = problemsOf({ ...base, exchange: 'mexc', mode: 'paper', reconcileSeconds: 1, traders: [{ name: 'raizel', strategy: 'copy-him' }, { name: 'raizel', strategy: 'copy-him' }] });
+    const text = problemsOf({ ...base, exchange: 'mexc', mode: 'paper', reconcileSeconds: 1, traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
     for (const part of [/mode/, /reconcileSeconds/]) expect(text).toMatch(part);
-    const text2 = problemsOf({ ...base, exchange: 'mexc', traders: [{ name: 'raizel', strategy: 'copy-him' }, { name: 'raizel', strategy: 'copy-him' }] });
+    const text2 = problemsOf({ ...base, exchange: 'mexc', traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
     for (const part of [/no exchange "mexc" \(there is blofin/, /raizel named twice/]) expect(text2).toMatch(part);
   });
 
@@ -119,10 +136,10 @@ describe('the settings, from the JSON config', () => {
     expect(used).toEqual(['EXEC_CROSS_CAP', 'EXEC_ENGINE_PUBLIC_KEY', 'EXEC_MODE', 'EXEC_NAME', 'EXEC_PORT', 'EXEC_STATE_FILE', 'EXEC_STRATEGY', 'EXEC_TRADERS']);
     expect(config).toEqual({
       mode: 'demo', enginePublicKey: ENGINE_KEY, port: 8797, crossCap: 0.003, stateFile: null,
-      traders: [{ name: 'raizel', strategy: 'copy-him' }, { name: 'ryukxbt', strategy: 'copy-him' }],
+      traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: 1 }],
     });
     expect(JSON.stringify(config)).not.toMatch(/k-raizel/);
-    expect(check(config).traders).toEqual([{ name: 'raizel', strategy: 'copy-him' }, { name: 'ryukxbt', strategy: 'copy-him' }]);
+    expect(check(config).traders).toEqual([{ name: 'raizel', strategy: 'copy-him', riskPercent: d(1) }, { name: 'ryukxbt', strategy: 'copy-him', riskPercent: d(1) }]);
     expect(problemsOf(configFromEnv({ EXEC_TRADERS: 'raizel' }).config)).toMatch(/traders\[0\] \(raizel\): strategy "" must be/);
   });
 
@@ -153,7 +170,7 @@ describe('the settings, from the JSON config', () => {
 
 describe('every trader needs his own sub-account before the copy starts', () => {
   it('names every key variable that is missing, for every trader, and never a value', async () => {
-    const settings = check({ ...base, mode: 'live', traders: [...base.traders, { name: 'trader-phantom', strategy: 'copy-him' }] });
+    const settings = check({ ...base, mode: 'live', traders: [...base.traders, { name: 'trader-phantom', strategy: 'copy-him', riskPercent: 1 }] });
     const env = {
       BLOFIN_LIVE_RAIZEL_API_KEY: 'k-raizel', BLOFIN_LIVE_RAIZEL_API_SECRET: 's-raizel', BLOFIN_LIVE_RAIZEL_API_PASSPHRASE: 'p-raizel',
       BLOFIN_LIVE_RYUKXBT_API_KEY: 'k-ryuk',

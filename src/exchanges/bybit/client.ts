@@ -150,7 +150,7 @@ export interface IpState {
 }
 export const IP_STATE: IpState = { coolUntil: 0 };
 
-const envelope = z.object({ retCode: z.union([z.string(), z.number()]).transform(String), retMsg: z.string().nullish(), result: z.unknown() });
+const envelope = z.object({ retCode: z.union([z.string(), z.number()]).transform(String), retMsg: z.string().nullish(), result: z.unknown().optional() });
 const page = z.object({ list: z.array(z.unknown()).nullish().transform(list => list ?? []), nextPageCursor: z.string().nullish() });
 const str = z.union([z.string(), z.number()]).transform(String);
 const optStr = z.union([z.string(), z.number()]).nullish().transform(value => (value === null || value === undefined || value === '' ? null : String(value)));

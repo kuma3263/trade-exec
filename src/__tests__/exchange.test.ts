@@ -96,6 +96,26 @@ describe('the exchange boundary', () => {
     expect(calls).toEqual(['placeOrder']);
   });
 
+  it('reads a refusal with no data field as that refusal, not as an answer of an unknown shape', async () => {
+    // zod 4.6 requires a z.unknown() field unless it is optional: the envelope's `data` is optional, so a
+    // refusal BloFin sends as only { code, msg } is still a duplicate id or a refused key.
+    const fake = new FakeBlofin();
+    fake.setPrice('BTC-USDT', '60000');
+    const bare = async (...args: Parameters<typeof fake.fetch>): Promise<Response> => {
+      const answer = await fake.fetch(...args);
+      const body = (await answer.json()) as Record<string, unknown>;
+      if (body.data === null) delete body.data;
+      return new Response(JSON.stringify(body), { status: answer.status, headers: { 'content-type': 'application/json' } });
+    };
+    const client = connectAccount(blofin, 'demo', KEYS, { fetcher: bare, unlimited: true }).client;
+    const order = { instId: 'BTC-USDT', side: 'buy' as const, type: 'post_only' as const, price: '50000', size: '0.1', reduceOnly: false, clientOrderId: 'c'.repeat(32), stop: '49000' };
+    await client.placeOrder(order);
+    fake.failNext('/api/v1/trade/order', { kind: 'code', code: '152030', msg: 'Duplicated clientId.' });
+    await expect(client.placeOrder({ ...order, clientOrderId: '2'.repeat(32) })).rejects.toBeInstanceOf(DuplicateClientId);
+    fake.failNext('/api/v1/account/positions', { kind: 'code', code: '152406', msg: 'IP address not allowed' });
+    await expect(client.positions()).rejects.toBeInstanceOf(KeyRejected);
+  });
+
   it('turns BloFin\'s codes into the service\'s errors', async () => {
     const { fake, client } = fakeClient();
     const order = { instId: 'BTC-USDT', side: 'buy' as const, type: 'post_only' as const, price: '50000', size: '0.1', reduceOnly: false, clientOrderId: 'e'.repeat(32), stop: '49000' };

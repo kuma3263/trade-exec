@@ -47,7 +47,19 @@ Ask all of these at once, before running any command:
 4. **Which traders, each with a strategy**: `one-r-and-out` or `copy-him` (README, "The
    strategies"). If they don't know the names yet, keep the two in `config.example.json`: after the
    first snapshot, the log names every trader the engine runs.
-5. **An HTTPS address**: do they own a domain? On a home machine without one, use Tailscale Funnel
+5. **How much to risk per trade, for each trader** (`riskPercent`, required: the copy won't start
+   without it, and there is no default, so never pick one for them). The copy sizes each trade
+   itself, so that a full-size trade of that trader loses this % of his sub-account if its stop is
+   hit, fees included; when the trader says "risking 0.5R", half of that. Ask in USDT: "how much may
+   one of his full-size trades lose?", and how much they will put in that sub-account. Then
+   `riskPercent` = that USDT ÷ the balance × 100 (10 USDT on 300 is 3.33: write 3.33). Above 0, at
+   most 30. Before writing it down, tell them:
+   - several of his trades can be open at once, each risking that much (three at 3% is 9%);
+   - from a few % up, many entries need more than half the sub-account as margin and go in smaller,
+     so they risk less than asked (README, "Your risk per trade"). If they want those in whole, they
+     can raise `maxMarginShare` (at most 1), which leaves less room for the next trade;
+   - for a first week on demo, 1 is a sensible start; it can be changed later with a restart.
+6. **An HTTPS address**: do they own a domain? On a home machine without one, use Tailscale Funnel
    (step 5, A).
 
 ## On AWS Lightsail
@@ -101,9 +113,10 @@ Every test must pass. If one fails, stop and tell the person rather than going o
 cp config.example.json config.json
 ```
 
-`config.json` holds no secret, so you may read and edit it. Set `name`, `exchange` and `traders`,
-and keep `"mode": "dry"`. `enginePublicKey` is already the engine's: change it only if the owner
-gives a different one. On Lightsail, also set `"ipFamily": "ipv4"`. At home, set `"sourceAddress"`
+`config.json` holds no secret, so you may read and edit it. Set `name`, `exchange` and `traders`
+(each with the strategy and the `riskPercent` they gave you: `{ "name": "raizel", "strategy":
+"one-r-and-out", "riskPercent": 2 }`), and keep `"mode": "dry"`. `enginePublicKey` is already the
+engine's: change it only if the owner gives a different one. On Lightsail, also set `"ipFamily": "ipv4"`. At home, set `"sourceAddress"`
 now, while nothing depends on it: run `ip -6 addr show scope global` and take the address with `/64`
 that is not `temporary` (README, "A stable address for your keys"; `pnpm ready` in step 6 names it
 too). Every key is bound to that address later. Then:

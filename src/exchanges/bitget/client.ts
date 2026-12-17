@@ -284,7 +284,7 @@ export class OrderIds {
 
 // ─── answers ─────────────────────────────────────────────────────────
 
-const envelope = z.object({ code: z.union([z.string(), z.number()]).transform(String), msg: z.string().nullish(), data: z.unknown() });
+const envelope = z.object({ code: z.union([z.string(), z.number()]).transform(String), msg: z.string().nullish(), data: z.unknown().optional() });
 const str = z.union([z.string(), z.number()]).transform(String);
 /** Bitget writes an empty field as "" or leaves it out: both are null here. */
 const optStr = z.union([z.string(), z.number()]).nullish().transform(value => (value === undefined || value === null || value === '' ? null : String(value)));

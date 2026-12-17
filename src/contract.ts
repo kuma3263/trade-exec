@@ -16,9 +16,11 @@
  * snapshot lost on the way changes nothing: the next one says it all again. One older than the last
  * one taken (`seq`) is ignored.
  *
- * Sizes are in the coin and come from the paper book; each copy scales them to its own
- * sub-account (its equity ÷ the book's `equity`). Prices are plain decimal strings. Nothing here is
- * ever a key.
+ * Sizes are in the coin and are the paper book's: a copy follows them as shares (a part he took is
+ * the same share of what the copy entered), and never sizes its own entries from them. It works out
+ * each entry's size itself (since 2026-12-17), from its own sub-account's equity and settings, the
+ * entry and the stop, and the trader's `risk` in R. Prices are plain decimal strings. Nothing here
+ * is ever a key.
  */
 
 import * as z from 'zod/v4';
@@ -67,6 +69,12 @@ export const positionSchema = z.object({
   /** The take-profit that closes everything still open, or null. */
   tp: num.nullable(),
   leverage,
+  /**
+   * His risk on the trade in R, as his words gave it ("0.3R": 0.1 to 1), 1 when they gave none. A copy sizes its own
+   * entry from it (2026-12-17): its equity, its own 1R and the trader's multiple there, the entry and the stop. Absent
+   * from an engine before then, and a copy then enters nothing new from it.
+   */
+  risk: num.optional(),
 });
 
 /** A resting entry of the paper book: a limit at his entry, or post-only at the price then. */
@@ -87,6 +95,8 @@ export const entrySchema = z.object({
    * waits for the paper position's).
    */
   tp: num.nullable().optional(),
+  /** His risk on the trade in R, as a position's `risk`. */
+  risk: num.optional(),
 });
 
 /** A position the paper book closed in the last minutes, and what closed it. */
@@ -103,7 +113,7 @@ export const closedSchema = z.object({
 });
 
 export const bookSchema = z.object({
-  /** The paper book's equity: what its sizes were sized from. */
+  /** The paper book's equity: what its sizes were sized from. A copy sizes its own entries (`risk`), not from this. */
   equity: num,
   positions: z.array(positionSchema).max(200),
   entries: z.array(entrySchema).max(200),

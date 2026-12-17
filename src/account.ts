@@ -3,13 +3,16 @@
 import type { StrategyName } from './contract';
 import type { Instruments } from './exchange/instruments';
 import type { Exchange } from './exchange/types';
-import type { Dec } from './decimal';
+import { d, type Dec } from './decimal';
+import type { Costs } from './sizing';
 import type { Store } from './store';
 
 export interface Account {
   trader: string;
   /** The engine's book this sub-account copies, from the config: each trader has his own. */
   strategy: StrategyName;
+  /** The % of its equity a full-size trade of his risks at its stop (the config's `riskPercent`; `sizing.ts`). */
+  riskPercent: Dec;
   /** For snapshots: its requests go first through the IP gate. */
   client: Exchange;
   /** For the reconciler: waits for the snapshots' requests. */
@@ -60,10 +63,12 @@ export interface ExecContext {
   store: Store;
   now: () => number;
   limits: Limits;
+  /** The fees and slippage an entry's risk is sized with (`sizing.ts`: `COSTS`; the tests' `NO_COSTS`). */
+  costs: Costs;
   /** Waits (a short pause while the exchange's lists catch up); the tests pass one that returns at once. Default: real time. */
   sleep?: (ms: number) => Promise<void>;
 }
 
-export function newAccount(trader: string, strategy: StrategyName, client: Exchange, quiet: Exchange, instruments: Instruments): Account {
-  return { trader, strategy, client, quiet, instruments, notReady: null, leverage: new Map(), lastPositions: null, strangers: new Set(), lastError: null, convergeErrors: new Map(), lastReconcileAt: null, equity: null, equityAt: null, followed: null, noBook: null };
+export function newAccount(trader: string, strategy: StrategyName, client: Exchange, quiet: Exchange, instruments: Instruments, riskPercent: Dec = d(1)): Account {
+  return { trader, strategy, riskPercent, client, quiet, instruments, notReady: null, leverage: new Map(), lastPositions: null, strangers: new Set(), lastError: null, convergeErrors: new Map(), lastReconcileAt: null, equity: null, equityAt: null, followed: null, noBook: null };
 }

@@ -9,10 +9,16 @@
  *   GET  /v1/events?after=N  what this copy did since N (memory only, the last 1,000)
  *   POST /v1/halt            { trader?, reason }: no new entries (exits still run)
  *   POST /v1/resume          { trader? }
+ *
+ * On the open internet anyone can reach it, so before any signature is checked: a body over `MAX_BODY`
+ * is cut off as it streams in (`bodyLimit`: with a Content-Length or without one), and a refused request
+ * is answered 401 but logged at most once a minute, with how many were not (scanners would fill the
+ * journal).
  */
 
 import type { KeyObject } from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import * as z from 'zod/v4';
 import { checkExec, SIGNATURE_HEADER, TIMESTAMP_HEADER } from './auth';
 import { snapshotSchema } from './contract';
@@ -21,6 +27,9 @@ import type { ExecService } from './service';
 
 /** A snapshot of 20 traders with every position and entry they could hold fits well inside this. */
 const MAX_BODY = 1_048_576;
+
+/** A refused request is logged at most this often; the ones between are counted in the next line. */
+const REFUSED_LOG_MS = 60_000;
 
 export function createApp(service: ExecService, publicKey: KeyObject, now: () => number = Date.now): Hono<{ Variables: { raw: string } }> {
   const app = new Hono<{ Variables: { raw: string } }>();
@@ -32,15 +41,20 @@ export function createApp(service: ExecService, publicKey: KeyObject, now: () =>
     return c.json({ ok: stale.length === 0, mode: service.mode, name: service.name, accounts: accounts.length, stale: stale.length, snapshotAgeSeconds: age === null ? null : Math.round(age / 1000) }, stale.length ? 503 : 200);
   });
 
+  app.use('/v1/*', bodyLimit({ maxSize: MAX_BODY, onError: c => c.json({ error: 'too large' }, 413) }));
+  let refusedLoggedAt = Number.NEGATIVE_INFINITY;
+  let refusedNotLogged = 0;
   app.use('/v1/*', async (c, next) => {
-    const length = Number(c.req.header('content-length') ?? 0);
-    if (length > MAX_BODY) return c.json({ error: 'too large' }, 413);
     const raw = c.req.method === 'GET' ? '' : await c.req.text();
     if (raw.length > MAX_BODY) return c.json({ error: 'too large' }, 413);
     const url = new URL(c.req.url);
     const problem = checkExec(publicKey, c.req.method, `${url.pathname}${url.search}`, raw, c.req.header(TIMESTAMP_HEADER), c.req.header(SIGNATURE_HEADER), now());
     if (problem) {
-      log.warn('request refused', { path: url.pathname, why: problem });
+      if (now() - refusedLoggedAt >= REFUSED_LOG_MS) {
+        log.warn('request refused', { path: url.pathname, why: problem, ...(refusedNotLogged ? { notLoggedSinceLast: refusedNotLogged } : {}) });
+        refusedLoggedAt = now();
+        refusedNotLogged = 0;
+      } else refusedNotLogged += 1;
       return c.json({ error: problem }, 401);
     }
     c.set('raw', raw);

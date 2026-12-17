@@ -8,6 +8,7 @@ import { blofin } from '../exchanges/blofin';
 import { FakeBlofin } from '../exchanges/blofin/fake';
 import { log } from '../log';
 import { ExecService } from '../service';
+import { NO_COSTS } from '../sizing';
 import { Store } from '../store';
 
 log.quiet = true;
@@ -54,6 +55,10 @@ export function world(trader = 'raizel', strategy: StrategyName = STRATEGY): Wor
   const ctx: ExecContext = {
     store, now: () => clock.now, sleep: async () => {},
     limits: { maxEntryAgeMs: 300_000, maxMarginShare: d('0.5'), closeJoinMs: 30_000, entryChaseMs: 60_000, entryChaseMax: d('0.002'), crossCap: d('0.003') },
+    // No fees or slippage, so an entry at his full 1R risks exactly 1% of the sub-account from its entry to its stop: each
+    // trade below is one such (0.01 BTC from 59,000 to 58,000, 0.1 ETH from 2,000 to 2,100: 10 USDT of 1,000), and its
+    // size comes out round. The sizing tests use the real `COSTS`.
+    costs: NO_COSTS,
   };
   const service = new ExecService(new Map([[trader, account]]), ctx, { mode: 'dry', name: 'test', exchange: 'blofin', staleMs: 90_000 });
   return { fake, client, account, store, ctx, service, clock };
@@ -82,17 +87,17 @@ export async function push(w: World, paper: Paper, trader = 'raizel'): Promise<S
 
 /** A long limit entry on BTC: 0.01 BTC at 59,000, stop 58,000, from a 1,000 USD paper book. */
 export const btcEntry = (w: World, over: Partial<EntryState> = {}): EntryState => ({
-  key: 'd1', instId: 'BTC-USDT', direction: 'LONG', price: '59000', size: '0.01', postOnly: true, stop: '58000', leverage: 30, placedAt: w.clock.now, expiresAt: w.clock.now + 86_400_000, ...over,
+  key: 'd1', instId: 'BTC-USDT', direction: 'LONG', price: '59000', size: '0.01', postOnly: true, stop: '58000', leverage: 30, placedAt: w.clock.now, expiresAt: w.clock.now + 86_400_000, risk: '1', ...over,
 });
 
 /** The same call once the paper book filled it. */
 export const btcPosition = (w: World, over: Partial<PositionState> = {}): PositionState => ({
-  key: 'd1', instId: 'BTC-USDT', direction: 'LONG', size: '0.01', entered: '0.01', openedAt: w.clock.now, enteredAt: w.clock.now, entry: '59000', stop: '58000', tp: null, leverage: 30, ...over,
+  key: 'd1', instId: 'BTC-USDT', direction: 'LONG', size: '0.01', entered: '0.01', openedAt: w.clock.now, enteredAt: w.clock.now, entry: '59000', stop: '58000', tp: null, leverage: 30, risk: '1', ...over,
 });
 
 /** An ETH short the paper book opened at the market just now: 0.1 ETH (10 contracts), stop 2,100. */
 export const ethPosition = (w: World, over: Partial<PositionState> = {}): PositionState => ({
-  key: 'd2', instId: 'ETH-USDT', direction: 'SHORT', size: '0.1', entered: '0.1', openedAt: w.clock.now, enteredAt: w.clock.now, entry: '2000', stop: '2100', tp: null, leverage: 10, ...over,
+  key: 'd2', instId: 'ETH-USDT', direction: 'SHORT', size: '0.1', entered: '0.1', openedAt: w.clock.now, enteredAt: w.clock.now, entry: '2000', stop: '2100', tp: null, leverage: 10, risk: '1', ...over,
 });
 
 export const closed = (w: World, key: string, by: string, over: Partial<ClosedState> = {}): ClosedState => ({

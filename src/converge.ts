@@ -187,8 +187,8 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
         return;
       }
       const placed = await placeEntry(account, ctx, {
-        instId, direction: paper.direction, kind: 'OPEN', id: id(paper.key, 'open'), postOnly: true, size: paper.size, leverage: paper.leverage, stop: paper.stop,
-        bookEquity: input.book.equity, anchor: paper.entry, positionKey: paper.key, entryKey: null, refSize: paper.size, entered: paper.entered, tp: paper.tp,
+        instId, direction: paper.direction, kind: 'OPEN', id: id(paper.key, 'open'), postOnly: true, leverage: paper.leverage, stop: paper.stop,
+        risk: paper.risk, anchor: paper.entry, positionKey: paper.key, entryKey: null, refSize: paper.size, entered: paper.entered, tp: paper.tp,
       });
       report(placed.state === 'refused' ? 'error' : 'info', placed.state === 'refused' ? `the entry at the market was refused, so this sub-account differs from the paper book: ${placed.detail}` : placed.detail, placed.orders);
       return;
@@ -288,8 +288,8 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
  */
 async function placeLimit(account: Account, ctx: ExecContext, input: ConvergeInput, entry: EntryState, orderId: string, report: (level: NewEvent['level'], text: string, orders: Orders) => void): Promise<void> {
   const placed = await placeEntry(account, ctx, {
-    instId: entry.instId, direction: entry.direction, kind: 'LIMIT', id: orderId, price: entry.price, postOnly: entry.postOnly, size: entry.size, leverage: entry.leverage, stop: entry.stop,
-    bookEquity: input.book.equity, positionKey: null, entryKey: entry.key, refSize: entry.size, entered: entry.size, tp: entry.tp ?? null,
+    instId: entry.instId, direction: entry.direction, kind: 'LIMIT', id: orderId, price: entry.price, postOnly: entry.postOnly, leverage: entry.leverage, stop: entry.stop,
+    risk: entry.risk, positionKey: null, entryKey: entry.key, refSize: entry.size, entered: entry.size, tp: entry.tp ?? null,
   });
   ctx.store.markSeen(account.trader, entry.key);
   if (placed.state !== 'crossed') {
@@ -297,8 +297,8 @@ async function placeLimit(account: Account, ctx: ExecContext, input: ConvergeInp
     return;
   }
   const worked = await placeEntry(account, ctx, {
-    instId: entry.instId, direction: entry.direction, kind: 'OPEN', id: derivedId(orderId, 'at-the-book'), postOnly: true, size: entry.size, leverage: entry.leverage, stop: entry.stop,
-    bookEquity: input.book.equity, anchor: entry.price, positionKey: null, entryKey: entry.key, refSize: entry.size, entered: entry.size, tp: entry.tp ?? null,
+    instId: entry.instId, direction: entry.direction, kind: 'OPEN', id: derivedId(orderId, 'at-the-book'), postOnly: true, leverage: entry.leverage, stop: entry.stop,
+    risk: entry.risk, anchor: entry.price, positionKey: null, entryKey: entry.key, refSize: entry.size, entered: entry.size, tp: entry.tp ?? null,
   });
   report(
     worked.state === 'refused' ? 'error' : 'warn',

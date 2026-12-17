@@ -150,10 +150,12 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
     return finish('gave-up', `the book at ${price} is ${against.mul(100).toFixed(2)}% past the engine's ${plain(anchor)}; an entry is not chased past ${ctx.limits.entryChaseMax.mul(100).toString()}%${partly}`);
   }
   if (long ? d(price).lte(d(want.stop)) : d(price).gte(d(want.stop))) return finish('gave-up', `the price ${price} is past the stop ${want.stop}${partly}`);
-  // The paper's 1R: a worse price than the paper's buys fewer contracts (2026-12-11, the owner: "as long
-  // as the trades ... only risk 1R"). A better one never buys more than the paper's size.
+  // The risk it was sized for (`sizing.ts`, at the engine's price): a worse price than the engine's buys
+  // fewer contracts (2026-12-11, the owner: "as long as the trades ... only risk 1R"). A better one never
+  // buys more than the size it was given.
   let size = missing;
   let capped = '';
+  const limit = 'the risk it was sized for';
   if (work.capRisk && work.anchor) {
     const stop = d(want.stop);
     const budget = d(work.size).mul(d(work.anchor).minus(stop).abs());
@@ -162,13 +164,13 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
     const fits = floorTo(Dec.max(ZERO, budget.minus(used)).div(perContract), spec.lotSize);
     if (fits.lt(missing)) {
       size = fits;
-      capped = `; ${plain(fits)} of the ${plain(missing)} contracts, as more at ${price} would risk past the paper's 1R`;
+      capped = `; ${plain(fits)} of the ${plain(missing)} contracts, as more at ${price} would risk past ${limit}`;
     }
     if (size.lt(spec.minSize)) {
-      if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; more at ${price} would risk past the paper's 1R`);
+      if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; more at ${price} would risk past ${limit}`);
       await cancelCurrent();
       if (current) await save({ ...work, clientOrderId: null }, { entryId: null });
-      return { state: 'working', detail: `waiting: even the smallest entry at ${price} would risk past the paper's 1R` };
+      return { state: 'working', detail: `waiting: even the smallest entry at ${price} would risk past ${limit}` };
     }
   }
   if (current && current.price && d(current.price).eq(d(price)) && open(current).eq(size)) {

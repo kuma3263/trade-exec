@@ -67,10 +67,10 @@ export interface Work {
   giveUpAt: number | null;
   anchor: string | null;
   /**
-   * ENTRY of a new position: never risks more than the paper book's 1R. The paper risks `size`
-   * contracts from `anchor` to the stop; each order is sized so that what is held plus that order,
-   * at its price, loses no more at the stop (a worse fill buys fewer contracts). Absent on rows
-   * written before 2026-12-11.
+   * ENTRY of a new position: never risks more than it was sized for (the trader's
+   * `riskPercent` of the sub-account, times his R: `sizing.ts`). It risks `size` contracts from `anchor` to the stop; each order is sized
+   * so that what is held plus that order, at its price, loses no more at the stop (a worse fill buys
+   * fewer contracts). Absent on rows written before 2026-12-11.
    */
   capRisk?: boolean;
   why: string;

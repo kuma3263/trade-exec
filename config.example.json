@@ -4,8 +4,8 @@
   "exchange": "blofin",
   "enginePublicKey": "MCowBQYDK2VwAyEAFyd0mVvTqS4/If+E+RTIKkf69bHSDuOMy1dqbF3XmyE=",
   "traders": [
-    { "name": "raizel", "strategy": "one-r-and-out" },
-    { "name": "ryukxbt", "strategy": "copy-him" }
+    { "name": "raizel", "strategy": "one-r-and-out", "riskPercent": 1 },
+    { "name": "ryukxbt", "strategy": "copy-him", "riskPercent": 1 }
   ],
   "host": "127.0.0.1",
   "port": 8797,

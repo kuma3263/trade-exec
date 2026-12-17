@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { execHeaders, newKeyPair, privateKeyFrom, publicKeyFrom } from '../auth';
 import { snapshotAnswerSchema } from '../contract';
+import { log } from '../log';
 import { createApp } from '../server';
 import { btcEntry, orderPosts, row, snapshot, world } from './helpers';
 
@@ -64,6 +65,47 @@ describe('the API the engine calls', () => {
     const bad = { ...snapshot(w, {}), v: 1 };
     const response = await call(app, 'PUT', '/v1/snapshot', bad, execHeaders(signer, 'PUT', '/v1/snapshot', JSON.stringify(bad), w.clock.now));
     expect(response.status).toBe(400);
+  });
+
+  it('cuts off a body over 1 MiB before the signature is checked, with a Content-Length or streamed without one', async () => {
+    const w = world();
+    const app = createApp(w.service, publicKey, () => w.clock.now);
+    const stated = await app.request('http://exec.test/v1/snapshot', { method: 'PUT', body: 'x'.repeat(1_048_577), headers: { 'Content-Type': 'application/json' } });
+    expect(stated.status).toBe(413);
+    // 64 chunks of 64 KiB (4 MiB), no Content-Length: refused, and not read to the end.
+    let pulled = 0;
+    const chunk = new TextEncoder().encode('x'.repeat(65_536));
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= 64) controller.close();
+        else {
+          pulled += 1;
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const streamed = await app.request('http://exec.test/v1/snapshot', { method: 'PUT', body, duplex: 'half', headers: { 'Content-Type': 'application/json' } } as RequestInit);
+    expect(streamed.status).toBe(413);
+    expect(pulled).toBeLessThan(64);
+    const small = snapshot(w, {});
+    expect((await call(app, 'PUT', '/v1/snapshot', small, execHeaders(signer, 'PUT', '/v1/snapshot', JSON.stringify(small), w.clock.now))).status).toBe(200);
+  });
+
+  it('answers every refused request, and logs one a minute with how many it did not', async () => {
+    const w = world();
+    const app = createApp(w.service, publicKey, () => w.clock.now);
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    try {
+      for (let i = 0; i < 5; i += 1) expect((await call(app, 'GET', '/v1/status', undefined, {})).status).toBe(401);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][1]).toEqual({ path: '/v1/status', why: expect.any(String) });
+      w.clock.now += 60_000;
+      expect((await call(app, 'GET', '/v1/status', undefined, {})).status).toBe(401);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls[1][1]).toMatchObject({ notLoggedSinceLast: 4 });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('serves its status and its event feed from a point on', async () => {

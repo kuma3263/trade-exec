@@ -122,9 +122,10 @@ any order without a price. What a market order would have done is a limit that i
   of the book (buy at the bid, sell at the ask), moved with the book each pass until it fills. Never
   crosses the spread. Given up after `entryChaseSeconds` (60) or once the book is
   `entryChaseMax` (0.2%) past the engine's price: then the sub-account differs from the paper
-  book, an `error` event. **It never risks more than the paper's 1R** (`capRisk`, the owner's rule
-  of 2026-12-11: "as long as the trades ... only risk 1R"): the paper risks its contracts from its
-  entry (the anchor) to the stop, and each order of a new position's entry is sized so that what is
+  book, an `error` event. **It never risks more than it was sized for** (`capRisk`, the owner's rule
+  of 2026-12-11: "as long as the trades ... only risk 1R"; since 2026-12-17 the risk this copy sized
+  it for, below): the entry's contracts risk the distance from the engine's
+  price (the anchor) to the stop, and each order of a new position's entry is sized so that what is
   held plus that order loses no more at the stop. A worse price than the paper's buys fewer contracts
   (the coin then stands for fewer, as for an entry part filled), a better one never more than the
   paper's; when not even the smallest order fits, nothing rests until the price comes back. The pass that sees it fill (or give up with part held) puts the
@@ -149,7 +150,8 @@ A copy follows the traders in its config's `traders` (at most 32, `MAX_TRADERS` 
 once, exit code 78:
 - no `config.json`, or not JSON; a field the schema doesn't know (zod `strict`: a misspelling is
   caught, never ignored); a value out of range; `traders` empty, a name the engine can't have, a
-  trader without a strategy or with one that isn't in `STRATEGIES`, one named twice, more than 32;
+  trader without a strategy or with one that isn't in `STRATEGIES`, one without a `riskPercent` or with
+  one not above 0 and at most 30, one named twice, more than 32;
   `enginePublicKey` empty or not Ed25519; an unknown `exchange`; demo mode on an exchange with no
   demo; an `EXEC_…` variable left in `.env` or the environment;
 - a trader with no key in `.env` (each missing variable named);
@@ -259,7 +261,9 @@ sub-account. A trader the engine sends but this copy doesn't name is left alone 
 Each trader in `config.json` has his own `strategy` (required, no default): which of his books his
 sub-account follows (`Account.strategy`, set by `buildAccounts`). One copy can follow raizel at 1R
 and ryukxbt exactly. Until 2026-12-10 it was one `EXEC_STRATEGY` per copy. The engine sends both
-(`STRATEGIES` in `contract.ts`), every book sized from his paper account's equity:
+(`STRATEGIES` in `contract.ts`). A copy sizes its entries the same way under both, from its own
+sub-account ("How a snapshot is followed", Sizes), at the trader's own `riskPercent`: the strategy
+decides how a position is managed, the percent how big it is.
 - `one-r-and-out` ("all out at 1R"): the trader's own account book (rulebook v7): one take-profit for
   all of it at the fill plus the stop's distance, his closes, partial closes and stop moves followed,
   his last target first when nearer.
@@ -322,6 +326,10 @@ is the always-on cost this design avoids.
   settings, can't send another copy a trade. `/health` says only up or not.
 - A snapshot is taken only when its `seq` is above the last one taken (kept in the state file), so
   a captured request can't be played again. The engine's `seq` is its clock in milliseconds.
+- Before any signature is checked (anyone on the internet can reach a copy): a body over 1 MiB is
+  cut off as it streams in, with or without a Content-Length (Hono's `bodyLimit`), and a refused
+  request is answered 401 but logged at most once a minute, the rest counted (`notLoggedSinceLast`).
+  Nothing a stranger sends reaches zod.
 - It binds to the config's `host` (127.0.0.1). Beyond the machine, TLS goes in front of it (Caddy,
   `docs/Caddyfile.example`, or a tunnel): the engine sends plain http only to its own machine.
 - `src/contract.ts` and `src/auth.ts` are copied in localLambdas `exec/`; change both copies
@@ -329,7 +337,9 @@ is the always-on cost this design avoids.
   read. Contract v3 (2026-12-09): `followed`, books by strategy, and the answer's `exchange` and
   per-account `strategy` (since 2026-12-10, when the top-level one went) and `followed`; since
   2026-12-15 a resting entry's optional `tp` (no version bump: a copy from before drops it, and an
-  engine from before sends none, which this copy takes as "wait for the paper position's").
+  engine from before sends none, which this copy takes as "wait for the paper position's"); since
+  2026-12-17 each position's and entry's optional `risk`, his R (no bump either: a copy from before
+  drops it and sizes as before, and this copy refuses new entries from an engine that sends none).
 
 ## How a snapshot is followed (`src/converge.ts`)
 The newest snapshot's book for each trader's strategy (`traders[trader][account.strategy]`) is applied
@@ -368,9 +378,32 @@ becomes a position.
   "tried again next pass" are said again only when the text changes, and their end once (an `info`
   event; `Account.convergeErrors`), as the reconciler's `lastError` already was. A key BloFin refuses
   stays refused for the life of the process (`KeyRejected`): fix it on the exchange, then restart.
-- **Sizes**: the paper size × the sub-account's equity ÷ the paper book's (`equity`), floored to the
-  exchange's lot; under the minimum, refused. Refused too: margin over `maxMarginShare` of
-  equity, the price past the stop. The coin keeps `full` (contracts entered) for `refSize` (paper
+- **Sizes: each copy works out its own** (`src/sizing.ts`, the owner's rule of 2026-12-17: "this
+  service should calculate its own position size given its own params and the entries, stops, tps
+  from the engine"). From the snapshot it takes the trade only: the entry (a limit's price, or the
+  engine's price for an entry at the market, `anchor`), the stop, the leverage and his `risk` in R
+  (the R he typed, 0.1 to 1; 1 when he gave none; one over 1 is taken as 1). Never the paper's size or
+  its book's `equity`. The size is the one whose stop hit costs the trader's `riskPercent` of the
+  sub-account's equity × his R, all in: the move to the stop's fill (`COSTS`: 0.05%
+  past the stop on BTC and ETH, 0.15% on any other coin), the entry's fee (maker on a post-only order
+  or a worked entry, taker on any other limit) and the stop's taker fee, at the exchanges' standard
+  rates (0.02% and 0.06%), floored to the exchange's lot; under the minimum, refused. An entry with no
+  `risk` (an engine from before 2026-12-17) is refused, an `error` event; what is held is still
+  followed. Tests run with `NO_COSTS` and 1%, so the flow tests' 1R trades (10 USDT of 1,000) come out round.
+  Until 2026-12-17 a copy took the paper's size × its equity ÷ the paper book's, so it carried the
+  paper's own allowances, and its caps' shrinking too. **The risk per trade** (`riskPercent`, the
+  owner's asks of 2026-12-17: a small account may want to risk more than 1% a trade, and a trader's
+  typed R still scales it down): per trader in `config.json`, required with no default (every person
+  states it; the setup guide asks for it), above 0 and at most `MAX_RISK_PERCENT` (30, the owner's
+  choice); at 3 a full-size trade of his risks 3% of the sub-account and his typed 0.5R 1.5%. It
+  replaced the same day's `riskMultiple` (a multiple of a fixed 1%: the same number, less plainly
+  put), which the config now refuses as an unknown key. The same leverage and stop as the paper, so
+  only the size and the margin grow: the margin is about `riskPercent` ÷ (stop distance × leverage) of
+  the equity, so the higher the percent, the more entries `maxMarginShare` shrinks.
+  An entry whose margin and fee (`ENTRY_FEE_ROOM`, 0.1%) are over `maxMarginShare` of equity, or over
+  what is available, is shrunk to fit (it then risks less, never more), and refused only when not even
+  the smallest size fits: until 2026-12-17 one over `maxMarginShare` was refused. Refused too: the
+  price past the stop. The coin keeps `full` (contracts entered) for `refSize` (paper
   coins): when the paper book holds `size`, the copy holds `full × size ÷ refSize`, so a part he
   took is the same share here. Once the paper book's own entry fills, `refSize` is what it entered
   (since 2026-12-15): the engine sizes its entry when it places it, at its next bar's open, so it can
@@ -510,7 +543,7 @@ doesn't list is refused per entry (an error event), not by the client.
 | File | Role |
 | --- | --- |
 | `src/main.ts` | The commands: `serve` (checks, then the API and the pass), `check`, `status`, `setup`, `verify`, `conformance`, `ready`; exit codes |
-| `src/config.ts` | The settings from `config.json` (`loadConfig`, `loadSettings`: zod, strict, every problem at once), each trader's strategy, the engine's public key |
+| `src/config.ts` | The settings from `config.json` (`loadConfig`, `loadSettings`: zod, strict, every problem at once), each trader's strategy and `riskPercent`, the engine's public key |
 | `src/env.ts` | `.env` (the exchange keys only), `leftoverVariables`, `ConfigError` and `EX_CONFIG` |
 | `src/net.ts` | `pinIpFamily`: every connection over the config's address family only; `pinSource`: from its `sourceAddress` only, and `awaitSource`, the start's wait for that address |
 | `config.example.json`, `.env.example` | Every setting with its default; the key names |
@@ -524,6 +557,7 @@ doesn't list is refused per entry (an error event), not by the client.
 | `src/service.ts` | `ExecService`: takes snapshots, the followed and book checks, one queue per sub-account, the pass, halt, status, holdings |
 | `src/converge.ts` | A trader's sub-account moved toward his paper book, coin by coin |
 | `src/executor.ts` | The orders behind each change: entries, stops, take-profits, closes |
+| `src/sizing.ts` | A copy's own size for an entry from the trader's `riskPercent` and his R: the fees and slippage it allows (`COSTS`; the tests' `NO_COSTS`), `riskSize` |
 | `src/working.ts` | Limits at the market price: an entry or a close worked at the book until done |
 | `src/reconcile.ts` | The pass after converge: protection, the limits being worked, strangers, clean-up, fills and positions to the feed |
 | `src/store.ts` | The state file, its lock and claim, and the event feed in memory |

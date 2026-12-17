@@ -6,7 +6,11 @@
  * - `traders`: the traders this copy follows, each with the strategy his sub-account copies, at
  *   most 32, each one the engine follows. Every one needs his own sub-account and its key in .env,
  *   or the copy does not start (`preflight.ts`). Strategies (`STRATEGIES`): `one-r-and-out` (all
- *   out at 1R) or `copy-him` (copy the trader exactly).
+ *   out at 1R) or `copy-him` (copy the trader exactly). And `riskPercent` (required, no default,
+ *   above 0 and at most `MAX_RISK_PERCENT`): the copy sizes each trade itself (`sizing.ts`) so that
+ *   a full-size trade of his (his 1R) risks this % of his sub-account's equity at its stop, and his
+ *   share of it when he types one: at 3, his "risking 0.5R" risks 1.5% (the owner's asks of
+ *   2026-12-17, which replaced the day's `riskMultiple`, a multiple of a fixed 1%).
  * - `mode`: `dry` (a fake exchange in this process, the exchange's public prices, no key; the
  *   default), `demo` (the exchange's demo or testnet) or `live` (real money; also needs the `--live`
  *   flag on the command line).
@@ -38,7 +42,7 @@ import path from 'node:path';
 import * as z from 'zod/v4';
 import { publicKeyFrom } from './auth';
 import { STRATEGIES, traderName, type StrategyName } from './contract';
-import { d, type Dec } from './decimal';
+import { d, plain, type Dec } from './decimal';
 import { ConfigError, leftoverVariables, MAX_TRADERS, REPO_ROOT } from './env';
 import { EXCHANGES } from './exchange/registry';
 import { IP_FAMILIES, type IpFamily } from './net';
@@ -51,7 +55,14 @@ const strategyList = Object.entries(STRATEGIES).map(([name, what]) => `${name} (
 const seconds = (min: number, max: number, fallback: number) => z.number().int().min(min).max(max).default(fallback);
 const share = (min: number, max: number, fallback: number) => z.number().min(min).max(max).default(fallback);
 
-const traderSchema = z.object({ name: z.string(), strategy: z.string() }).strict();
+/** ", risking 3% a full-size trade" after a trader's strategy. */
+export const riskText = (percent: Dec): string => `, risking ${plain(percent)}% a full-size trade`;
+
+/** The most `riskPercent` takes: 30% of the sub-account's equity at the stop of one full-size trade (the owner's choice, 2026-12-17). */
+export const MAX_RISK_PERCENT = 30;
+
+// `riskPercent` is required: optional here only so a missing one is named in words below, not as zod's type error.
+const traderSchema = z.object({ name: z.string(), strategy: z.string(), riskPercent: z.number().optional() }).strict();
 
 const configSchema = z.object({
   traders: z.array(traderSchema, { error: 'not set: the traders this copy follows, each with his strategy ([{ "name": "raizel", "strategy": "one-r-and-out" }])' }),
@@ -89,6 +100,8 @@ export interface TraderSetting {
   name: string;
   /** The engine's book his sub-account copies. */
   strategy: StrategyName;
+  /** The % of his sub-account's equity a full-size trade of his (his 1R) risks at its stop (`sizing.ts`). */
+  riskPercent: Dec;
 }
 
 export interface Settings {
@@ -157,7 +170,11 @@ export function loadSettings(raw: unknown, { file = null, env = process.env }: {
       const where = `traders[${i}]${name ? ` (${name})` : ''}`;
       if (!traderName.safeParse(name).success) problems.push(`${where}: "${trader.name}" is not a trader name (lower case as the engine writes it: letters, digits, - and _)`);
       if (!(trader.strategy in STRATEGIES)) problems.push(`${where}: strategy "${trader.strategy}" must be ${strategyList}`);
-      traders.push({ name, strategy: trader.strategy as StrategyName });
+      const percent = trader.riskPercent;
+      const what = `the % of his sub-account a full-size trade of his risks at its stop (1 risks 1%; his "0.5R" then risks 0.5%)`;
+      if (percent === undefined) problems.push(`${where}: riskPercent is missing: ${what}`);
+      else if (!(percent > 0 && percent <= MAX_RISK_PERCENT)) problems.push(`${where}: riskPercent ${percent} must be above 0 and at most ${MAX_RISK_PERCENT}: ${what}`);
+      traders.push({ name, strategy: trader.strategy as StrategyName, riskPercent: d(String(percent ?? 1)) });
     });
     const names = traders.map(trader => trader.name);
     const twice = [...new Set(names.filter((name, i) => names.indexOf(name) !== i))];
@@ -203,7 +220,8 @@ export function loadSettings(raw: unknown, { file = null, env = process.env }: {
 
 /**
  * A config from the settings an older copy kept in .env (`pnpm config-from-env`): each `EXEC_…`
- * setting set there, under its field, and `EXEC_STRATEGY` as every trader's strategy. Never a key:
+ * setting set there, under its field, `EXEC_STRATEGY` as every trader's strategy and a `riskPercent`
+ * of 1 (about what an older copy risked: the paper's 1%, scaled to its sub-account). Never a key:
  * only the names in `MOVED` are read. Returns the config and the variables it took.
  */
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): { config: Record<string, unknown>; used: string[] } {
@@ -218,7 +236,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): { config: R
     mode: value('EXEC_MODE'),
     exchange: value('EXEC_EXCHANGE'),
     enginePublicKey: value('EXEC_ENGINE_PUBLIC_KEY') ?? '',
-    traders: (value('EXEC_TRADERS') ?? '').split(',').map(name => name.trim()).filter(Boolean).map(name => ({ name, strategy })),
+    traders: (value('EXEC_TRADERS') ?? '').split(',').map(name => name.trim()).filter(Boolean).map(name => ({ name, strategy, riskPercent: 1 })),
     host: value('EXEC_HOST'),
     port: number('EXEC_PORT'),
     stateFile: value('EXEC_STATE_FILE') ?? null,

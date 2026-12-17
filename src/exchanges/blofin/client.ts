@@ -110,7 +110,7 @@ export const IP_GATE = new RateGate(150, 20);
 /** BloFin allows 30 trading requests per 10 s per account: 4 at once, then one per 400 ms, is at most 29. */
 export const tradeGate = (): RateGate => new RateGate(400, 4);
 
-const envelope = z.object({ code: z.union([z.string(), z.number()]).transform(String), msg: z.string().nullish(), data: z.unknown() });
+const envelope = z.object({ code: z.union([z.string(), z.number()]).transform(String), msg: z.string().nullish(), data: z.unknown().optional() });
 const str = z.union([z.string(), z.number()]).transform(String);
 const optStr = str.nullish().transform(value => value ?? null);
 

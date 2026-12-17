@@ -5,12 +5,13 @@ import { d } from '../decimal';
 import { log } from '../log';
 import { reconcile } from '../reconcile';
 import { ExecService } from '../service';
+import { COSTS } from '../sizing';
 import { derivedId } from '../working';
 import { btcEntry, btcPosition, closed, ethPosition, orderPosts, pass, push, row, snapshot, SOURCE, texts, world } from './helpers';
 
 /** An ETH short resting at 2,000 (the price when the engine took the call): 0.1 ETH (10 contracts), stop 2,100. */
 const ethEntry = (w: ReturnType<typeof world>, over: Partial<EntryState> = {}): EntryState => ({
-  key: 'd2', instId: 'ETH-USDT', direction: 'SHORT', price: '2000', size: '0.1', postOnly: true, stop: '2100', leverage: 10, placedAt: w.clock.now, expiresAt: w.clock.now + 86_400_000, ...over,
+  key: 'd2', instId: 'ETH-USDT', direction: 'SHORT', price: '2000', size: '0.1', postOnly: true, stop: '2100', leverage: 10, placedAt: w.clock.now, expiresAt: w.clock.now + 86_400_000, risk: '1', ...over,
 });
 
 const liveExits = (w: ReturnType<typeof world>) => w.fake.orders.filter(order => order.reduceOnly && order.state === 'live').map(order => `${order.size.toString()}@${order.price?.toString()}`).sort();
@@ -67,10 +68,118 @@ describe('a trade, step by step, as the paper book shows it', () => {
     expect(orderPosts(w.fake)[0].size).toBe('5');
   });
 
-  it('refuses an entry too small for BloFin, one opened too long ago, and one past its stop', async () => {
+  it('sizes its own entry from its equity, his R, the entry and the stop: the paper book\'s size and equity change nothing', async () => {
+    // The paper's 0.5 BTC of a 50 USDT book would have been 10 BTC here; the copy risks 1% of its own 1,000 instead.
     const w = world();
-    await push(w, { entries: [btcEntry(w, { size: '0.00005' })] });
-    expect(texts(w).at(-1)).toMatch(/too small/);
+    await push(w, { equity: '50', entries: [btcEntry(w, { size: '0.5' })] });
+    expect(orderPosts(w.fake)[0]).toMatchObject({ size: '10', price: '59000', slTriggerPrice: '58000' });
+    expect(await row(w, 'BTC-USDT')).toMatchObject({ full: '10', refSize: '0.5' });
+    // His "0.3R": 3 USDT, 0.003 BTC. A risk over 1R is taken as 1R: a copy never risks more on the engine's word.
+    const v = world();
+    await push(v, { entries: [btcEntry(v, { risk: '0.3' })], positions: [ethPosition(v, { risk: '4' })] });
+    expect(orderPosts(v.fake).map(post => `${post.instId} ${post.size}`).sort()).toEqual(['BTC-USDT 3', 'ETH-USDT 10']);
+  });
+
+  it('counts the fees and the stop\'s slippage in the risk: the maker fee on a post-only entry, the taker\'s on any other', async () => {
+    const w = world();
+    w.ctx.costs = COSTS;
+    // A post-only long at 59,000, stop 58,000: its stop fills at 57,971 (0.05% past), so a coin loses 1,029, plus the
+    // maker fee at the entry (11.80) and the taker fee at the stop (34.78): 1,075.58. 10 USDT buys 0.0092 BTC.
+    await push(w, { entries: [btcEntry(w)] });
+    expect(orderPosts(w.fake)[0]).toMatchObject({ size: '9.2', orderType: 'post_only' });
+    // A plain limit can take, so it is sized with the taker fee at the entry too (35.40): 1,099.18 a coin, 0.0090 BTC.
+    const v = world();
+    v.ctx.costs = COSTS;
+    await push(v, { entries: [btcEntry(v, { postOnly: false })] });
+    expect(orderPosts(v.fake)[0]).toMatchObject({ size: '9', orderType: 'limit' });
+    // A short of ETH at the market, worked post-only from 2,000: 101.05 to the stop's fill, 0.40 and 1.26 of fees, so 9
+    // contracts of 0.01 ETH (0.0974 ETH fits): a stop hit costs 9.24 USDT, under its 10.
+    const u = world();
+    u.ctx.costs = COSTS;
+    await push(u, { positions: [ethPosition(u)] });
+    expect(orderPosts(u.fake)[0]).toMatchObject({ size: '9', price: '2000.01' });
+  });
+
+  it('enters nothing new from an engine that sends no risk, and still follows what it holds', async () => {
+    const w = world();
+    await push(w, { entries: [btcEntry(w)] });
+    w.fake.setPrice('BTC-USDT', '58900');
+    await push(w, { positions: [btcPosition(w)] });
+    expect(w.fake.held.get('BTC-USDT')?.contracts.toString()).toBe('10');
+    // An engine from before 2026-12-17: no risk on anything. His new ETH call is not entered; his half off BTC is taken.
+    const { risk: _btc, ...half } = btcPosition(w, { size: '0.005' });
+    const { risk: _eth, ...call } = ethPosition(w);
+    await push(w, { positions: [half, call] });
+    expect(orderPosts(w.fake).at(-1)).toMatchObject({ instId: 'BTC-USDT', side: 'sell', size: '5', reduceOnly: 'true' });
+    expect(orderPosts(w.fake).some(post => post.instId === 'ETH-USDT')).toBe(false);
+    expect(w.store.events.some(event => event.level === 'error' && /ETH-USDT.*the engine sent no risk for this trade \(an engine from before 2026-12-17\), so its size can't be worked out here/.test(event.text))).toBe(true);
+  });
+
+  it('takes the trader\'s riskPercent: at 3.5 a full-size trade of his risks 3.5% of the sub-account, and his 0.5R half of that', async () => {
+    const w = world();
+    w.account.riskPercent = d('3.5');
+    w.fake.wallet = w.fake.wallet.div(2);
+    // 3.5% of 500 is 17.5 USDT, from 59,000 to the stop at 58,000: 0.0175 BTC, 17.5 contracts.
+    await push(w, { entries: [btcEntry(w)] });
+    expect(orderPosts(w.fake)[0]).toMatchObject({ size: '17.5', price: '59000', slTriggerPrice: '58000' });
+    expect(texts(w).some(text => /sized to risk 17\.50 USDT at its stop \(3\.5% of the sub-account's 500\.00 USDT\)/.test(text))).toBe(true);
+    // His "risking 0.5R": 8.75 USDT, 0.00875 BTC, floored to BloFin's lot.
+    const v = world();
+    v.account.riskPercent = d('3.5');
+    v.fake.wallet = v.fake.wallet.div(2);
+    await push(v, { entries: [btcEntry(v, { risk: '0.5' })] });
+    expect(orderPosts(v.fake)[0]).toMatchObject({ size: '8.7' });
+    expect(texts(v).some(text => /sized to risk 8\.75 USDT at its stop \(3\.5% of the sub-account's 500\.00 USDT × his 0\.5R\)/.test(text))).toBe(true);
+  });
+
+  it('at another riskPercent, a chased entry never risks more than it was sized for', async () => {
+    // The paper: a short of 0.1 ETH at 2,000, stop 2,100. At 2 times: 20 contracts, 2,000 × 1 USDT at the stop.
+    const w = world();
+    w.account.riskPercent = d('2');
+    await push(w, { positions: [ethPosition(w)] });
+    expect(orderPosts(w.fake)[0]).toMatchObject({ price: '2000.01', size: '20' });
+    // At 1,997.01 each contract loses 102.99 at the stop: 19 fit in the 2,000.
+    w.fake.setPrice('ETH-USDT', '1997');
+    await pass(w);
+    expect(orderPosts(w.fake).at(-1)).toMatchObject({ price: '1997.01', size: '19', slTriggerPrice: '2100' });
+    expect(w.store.events.some(event => /19 of the 20 contracts, as more at 1997\.01 would risk past the risk it was sized for/.test(event.text))).toBe(true);
+  });
+
+  it('fits an entry its riskPercent makes too big to the sub-account\'s margin room, and refuses one where not even the smallest fits', async () => {
+    // 0.1 ETH × 10 = 1 ETH (100 contracts) at 2x: about 1,000 USDT of margin, over half the sub-account's 1,000.
+    const w = world();
+    w.account.riskPercent = d('10');
+    await push(w, { positions: [ethPosition(w, { leverage: 2 })] });
+    expect(orderPosts(w.fake)[0]).toMatchObject({ price: '2000.01', size: '49' });
+    expect(texts(w).some(text => /shrunk from 100 contracts to fit 50% of the sub-account's 1000\.00 USDT \(maxMarginShare\), so it risks less than it was sized for/.test(text))).toBe(true);
+
+    // What is available binds when it is less: a BTC entry resting at 59,000 holds 196.67 USDT of it.
+    const u = world();
+    u.account.riskPercent = d('10');
+    u.ctx.limits.maxMarginShare = d('1');
+    await push(u, { entries: [btcEntry(u)] });
+    expect(orderPosts(u.fake)[0]).toMatchObject({ size: '100', price: '59000' });
+    await push(u, { entries: [btcEntry(u)], positions: [ethPosition(u, { leverage: 2 })] });
+    expect(orderPosts(u.fake).at(-1)).toMatchObject({ side: 'sell', size: '80' });
+    expect(texts(u).some(text => /shrunk from 100 contracts to fit the 803\.33 USDT available in the sub-account/.test(text))).toBe(true);
+
+    // 15 USDT: half of it is 7.5, and one contract needs 10.02.
+    const v = world();
+    v.account.riskPercent = d('10');
+    v.fake.wallet = d(15);
+    await push(v, { positions: [ethPosition(v, { leverage: 2 })] });
+    expect(orderPosts(v.fake)).toEqual([]);
+    expect(texts(v).at(-1)).toMatch(/its margin and fee, 10\.02 USDT, are more than 50% of the sub-account's 15\.00 USDT \(maxMarginShare\), and even the smallest entry \(1 contract, 10\.02 USDT\) doesn't fit/);
+  });
+
+  it('refuses an entry too small for BloFin, one opened too long ago, and one past its stop', async () => {
+    // 5 USDT: 1% of it, from 59,000 to 58,000, is 0.00005 BTC, half BloFin's smallest order.
+    const t = world();
+    t.fake.wallet = d(5);
+    await push(t, { entries: [btcEntry(t)] });
+    expect(texts(t).at(-1)).toMatch(/too small for the exchange: risking 0\.05 USDT at its stop \(1% of the sub-account's 5\.00 USDT\) buys 0\.00005 BTC, under its minimum of 0\.0001/);
+    expect(orderPosts(t.fake)).toEqual([]);
+    const w = world();
     await push(w, { positions: [btcPosition(w, { key: 'd2', openedAt: w.clock.now - 301_000 })] });
     expect(texts(w).at(-1)).toMatch(/not sent after 300 s/);
     w.fake.setPrice('BTC-USDT', '57900');
@@ -303,7 +412,7 @@ describe('a trade, step by step, as the paper book shows it', () => {
     expect(orderPosts(w.fake)[0]).toMatchObject({ side: 'sell', orderType: 'post_only', price: '2000.01', size: '10', slTriggerPrice: '2100' });
     w.fake.setPrice('ETH-USDT', '1999');
     await pass(w);
-    // A short at 1,999.01 is further from its stop than the paper's 2,000: 9 contracts keep it within the paper's 1R.
+    // A short at 1,999.01 is further from its stop than the engine's 2,000: 9 contracts keep it within the 10 USDT it was sized for.
     expect(orderPosts(w.fake)[1]).toMatchObject({ orderType: 'post_only', price: '1999.01', size: '9', slTriggerPrice: '2100' });
     expect(w.fake.orders[0].state).toBe('canceled');
     w.fake.setPrice('ETH-USDT', '1999.01');
@@ -334,7 +443,7 @@ describe('a trade, step by step, as the paper book shows it', () => {
     expect(liveExits(w)).toEqual(['10@1900']);
   });
 
-  it('a chased entry never risks more than the paper\'s 1R: a worse price buys fewer contracts, a better one no more than the paper\'s', async () => {
+  it('a chased entry never risks more than it was sized for: a worse price buys fewer contracts, a better one no more than at the engine\'s', async () => {
     // The paper: a short of 0.1 ETH (10 contracts here) at 2,000, stop 2,100: it loses 10 × 100 at its stop.
     const w = world();
     const risk = (contracts: string, price: string) => Number(contracts) * (2100 - Number(price));
@@ -345,24 +454,25 @@ describe('a trade, step by step, as the paper book shows it', () => {
     w.fake.setPrice('ETH-USDT', '1997');
     await pass(w);
     expect(orderPosts(w.fake).at(-1)).toMatchObject({ side: 'sell', orderType: 'post_only', price: '1997.01', size: '9', slTriggerPrice: '2100' });
-    expect(w.store.events.some(event => /9 of the 10 contracts, as more at 1997\.01 would risk past the paper's 1R/.test(event.text))).toBe(true);
+    expect(w.store.events.some(event => /9 of the 10 contracts, as more at 1997\.01 would risk past the risk it was sized for/.test(event.text))).toBe(true);
     w.fake.setPrice('ETH-USDT', '1997.01');
     expect(w.fake.held.get('ETH-USDT')?.contracts.toString()).toBe('-9');
     expect(risk('9', '1997.01')).toBeLessThanOrEqual(risk('10', '2000'));
     // The last contract would take it past 1R: the entry ends with 9, and the coin stands for 9.
     await pass(w);
     expect(await row(w, 'ETH-USDT')).toMatchObject({ work: null, full: '9', positionKey: 'd2' });
-    expect(texts(w).some(text => /entry done: filled: 9 contracts held; more at [\d.]+ would risk past the paper's 1R/.test(text))).toBe(true);
+    expect(texts(w).some(text => /entry done: filled: 9 contracts held; more at [\d.]+ would risk past the risk it was sized for/.test(text))).toBe(true);
     expect(w.fake.orders.filter(order => order.state === 'live' && !order.reduceOnly)).toEqual([]);
 
-    // The smallest entry (1 contract): at a worse price it waits rather than risk past 1R, and enters when the price comes back.
+    // The smallest entry (1 contract: his 0.1R, 1 USDT from 2,000 to 2,100): at a worse price it waits rather than risk
+    // more, and enters when the price comes back.
     const v = world();
-    await push(v, { positions: [ethPosition(v, { size: '0.01', entered: '0.01' })] });
+    await push(v, { positions: [ethPosition(v, { size: '0.01', entered: '0.01', risk: '0.1' })] });
     expect(orderPosts(v.fake)[0]).toMatchObject({ price: '2000.01', size: '1' });
     v.fake.setPrice('ETH-USDT', '1999');
     await pass(v);
     expect(v.fake.orders.filter(order => order.state === 'live')).toEqual([]);
-    expect(texts(v).some(text => /waiting: even the smallest entry at 1999\.01 would risk past the paper's 1R/.test(text))).toBe(true);
+    expect(texts(v).some(text => /waiting: even the smallest entry at 1999\.01 would risk past the risk it was sized for/.test(text))).toBe(true);
     expect((await row(v, 'ETH-USDT'))?.work).toMatchObject({ kind: 'ENTRY', clientOrderId: null });
     v.fake.setPrice('ETH-USDT', '2000');
     await pass(v);

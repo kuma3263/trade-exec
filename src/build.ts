@@ -34,7 +34,7 @@ export async function buildAccounts(settings: Settings, env: NodeJS.ProcessEnv =
     const prices = connectAccount(factory, 'live', null).quiet;
     const specs = await prices.instruments();
     let instruments: Instruments | null = null;
-    for (const { name: trader, strategy } of settings.traders) {
+    for (const { name: trader, strategy, riskPercent } of settings.traders) {
       const fake = new FakeBlofin();
       fake.specs.clear();
       for (const row of specs) if (row.live) fake.list(row.instId, row.contractValue, row.lotSize, row.minSize, row.tickSize, row.maxLeverage);
@@ -44,7 +44,7 @@ export async function buildAccounts(settings: Settings, env: NodeJS.ProcessEnv =
       // The simulator speaks BloFin's API whatever the exchange: nothing it is sent leaves the process.
       const { client, quiet } = connectAccount(blofin, 'demo', DRY_KEYS, { fetcher: fake.fetch, unlimited: true });
       instruments ??= new Instruments(() => client.instruments());
-      accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments));
+      accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments, riskPercent));
     }
     return { factory, accounts, fakes, prices };
   }
@@ -59,10 +59,10 @@ export async function buildAccounts(settings: Settings, env: NodeJS.ProcessEnv =
     throw new ConfigError(`not started: every trader in the config needs his own sub-account's key in .env (README, "Keys and secrets"). Not set:\n  - ${missing.join('\n  - ')}`);
   }
   let instruments: Instruments | null = null;
-  for (const { name: trader, strategy } of settings.traders) {
+  for (const { name: trader, strategy, riskPercent } of settings.traders) {
     const { client, quiet } = connectAccount(factory, settings.mode, keys.get(trader)!);
     instruments ??= new Instruments(() => client.instruments());
-    accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments));
+    accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments, riskPercent));
   }
   return { factory, accounts, fakes, prices: null };
 }

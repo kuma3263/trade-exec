@@ -2,6 +2,7 @@
   "name": "trade-exec",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Copies the paper engine's trades onto exchange sub-accounts (BloFin or Bybit), one sub-account per trader, from signed state snapshots the engine pushes over HTTPS. No database.",
   "type": "module",
   "engines": {
@@ -25,12 +26,12 @@
     "dotenv": "17.4.2",
     "hono": "4.13.17",
     "undici": "8.14.0",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "vitest": "3.2.7"
+    "vitest": "5.1.2"
   }
 }

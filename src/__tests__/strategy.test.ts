@@ -7,6 +7,7 @@ import { connectAccount } from '../exchange/registry';
 import { blofin } from '../exchanges/blofin';
 import { FakeBlofin } from '../exchanges/blofin/fake';
 import { ExecService } from '../service';
+import { NO_COSTS } from '../sizing';
 import { Store } from '../store';
 import { btcEntry, btcPosition, closed, KEYS, orderPosts, snapshot, SOURCE, texts, world, type Paper, type World } from './helpers';
 
@@ -83,6 +84,7 @@ describe('one copy, each trader on his own strategy', () => {
     const ctx: ExecContext = {
       store: new Store(null), now: () => clock.now,
       limits: { maxEntryAgeMs: 300_000, maxMarginShare: d('0.5'), closeJoinMs: 30_000, entryChaseMs: 60_000, entryChaseMax: d('0.002'), crossCap: d('0.003') },
+      costs: NO_COSTS,
     };
     const service = new ExecService(new Map([['raizel', raizel.account], ['ryukxbt', ryuk.account]]), ctx, { mode: 'dry', name: 'test', exchange: 'blofin', staleMs: 90_000 });
     let seq = 1000;

@@ -31,7 +31,7 @@ import { serve } from '@hono/node-server';
 import type { ExecContext } from './account';
 import { buildAccounts, DRY_KEYS } from './build';
 import { existsSync, writeFileSync } from 'node:fs';
-import { configFromEnv, DEFAULT_CONFIG, loadConfig, readConfig, traderNames, type Settings } from './config';
+import { configFromEnv, DEFAULT_CONFIG, loadConfig, readConfig, riskText, traderNames, type Settings } from './config';
 import { STRATEGIES } from './contract';
 import { d } from './decimal';
 import { ConfigError, EX_CONFIG, loadEnvFile, REPO_ROOT } from './env';
@@ -46,6 +46,7 @@ import { maskId, notFollowedBefore, preflight, refuseUnlessReady, requestBudget 
 import { keyTestsFor, PROOFS_FILE, provenProblem, readProofs, recordKeyTests, recordSuite, refuseUnproven, type KeyTest } from './proofs';
 import { type Check, engineChecks, keyChecks, localChecks, machineChecks, publicChecks, addressChecks, realProbe, render, type Section, settingsChecks } from './ready';
 import { createApp } from './server';
+import { COSTS } from './sizing';
 import { ExecService } from './service';
 import { Store } from './store';
 import { sleep, toErrorMessage } from './util';
@@ -103,7 +104,9 @@ async function serveCommand(flags: string[]): Promise<void> {
     const result = await preflight(built.accounts, built.factory, settings.mode);
     for (const finding of result.findings) log[finding.level](finding.text, { trader: finding.trader });
     refuseUnlessReady(result);
-    for (const [trader, equity] of result.equity) log.info('sub-account ready', { trader, equity });
+    for (const [trader, equity] of result.equity) {
+      log.info('sub-account ready', { trader, equity, riskPercent: built.accounts.get(trader)?.riskPercent.toString() });
+    }
   }
   const budget = requestBudget(settings.traders.length, settings.reconcileMs, built.factory);
   if (budget) log.warn(budget);
@@ -121,6 +124,7 @@ async function serveCommand(flags: string[]): Promise<void> {
       maxEntryAgeMs: settings.maxEntryAgeMs, maxMarginShare: settings.maxMarginShare, closeJoinMs: settings.closeJoinMs,
       entryChaseMs: settings.entryChaseMs, entryChaseMax: settings.entryChaseMax, crossCap: settings.crossCap,
     },
+    costs: COSTS,
   };
   const service = new ExecService(built.accounts, ctx, { mode: settings.mode, name: settings.name, exchange: settings.exchange, staleMs: settings.snapshotStaleMs });
   const app = createApp(service, settings.publicKey);
@@ -177,7 +181,7 @@ async function checkCommand(flags: string[]): Promise<void> {
   const settings = await settingsFrom(flags);
   const factory = exchangeNamed(settings.exchange);
   console.log(`${settings.file}: ${settings.mode} on ${factory.label}, as "${settings.name}", ${settings.traders.length} trader${settings.traders.length === 1 ? '' : 's'}:`);
-  for (const trader of settings.traders) console.log(`  ${trader.name}: ${strategyText(trader.strategy)}`);
+  for (const trader of settings.traders) console.log(`  ${trader.name}: ${strategyText(trader.strategy)}${riskText(trader.riskPercent)}`);
   console.log(`connects over ${connectsFrom(settings)}: the address each key must be bound to${settings.sourceAddress ? '' : ' (whichever of them the machine picks)'}`);
   const budget = requestBudget(settings.traders.length, settings.reconcileMs, factory);
   if (budget) console.log(`warning: ${budget}`);
@@ -199,7 +203,7 @@ async function checkCommand(flags: string[]): Promise<void> {
   for (const finding of result.findings) console.log(`${finding.level === 'error' ? 'PROBLEM' : 'warning'}: ${finding.text}`);
   refuseUnlessReady(result);
   if (unproven) throw new ConfigError(unproven);
-  for (const trader of settings.traders) console.log(`  ${trader.name} (${trader.strategy}): ready, ${result.equity.get(trader.name) ?? '?'} USDT`);
+  for (const trader of settings.traders) console.log(`  ${trader.name} (${trader.strategy}${riskText(trader.riskPercent)}): ready, ${result.equity.get(trader.name) ?? '?'} USDT`);
   console.log('Ready to start.');
 }
 
@@ -211,7 +215,7 @@ async function statusCommand(flags: string[]): Promise<void> {
   }
   const { accounts } = await buildAccounts(settings);
   for (const account of accounts.values()) {
-    console.log(`\n${account.trader} (${settings.mode} on ${settings.exchange}, ${strategyText(account.strategy)})`);
+    console.log(`\n${account.trader} (${settings.mode} on ${settings.exchange}, ${strategyText(account.strategy)}${riskText(account.riskPercent)})`);
     try {
       const key = await account.client.keyInfo();
       console.log(`  key: ${key.canTrade ? 'read and trade' : 'READ-ONLY'}, ${key.subAccount === false ? 'MAIN ACCOUNT' : key.subAccount ? `sub-account ${key.accountId ? maskId(key.accountId) : ''}` : 'unknown account'}, bound to ${key.ipCount ?? '?'} IP address${key.ipCount === 1 ? '' : 'es'}${key.expiresAt ? `, expires ${new Date(key.expiresAt).toISOString().slice(0, 10)}` : ''}`);
