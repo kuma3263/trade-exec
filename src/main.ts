@@ -4,6 +4,9 @@
  *                                 `reconcileSeconds`
  * pnpm check                      the settings and every sub-account, as `start` checks them, then exits
  * pnpm status                     each sub-account: its key, its settings, equity, positions and stops
+ * pnpm keys [-- --live|--demo] [--trader <a,b>]
+ *                                 the .env lines each trader needs, and whether each is set, never a
+ *                                 value (`keys.ts`): config.json's traders, or the ones named
  * pnpm setup-accounts [-- --yes]  one-way positions and isolated margin on each sub-account (flat only)
  * pnpm verify [-- --yes] [--trader <name>] [--instrument <id>]
  *                                 the key test: each sub-account places an order with its stop-loss far
@@ -37,9 +40,10 @@ import { d } from './decimal';
 import { ConfigError, EX_CONFIG, loadEnvFile, REPO_ROOT } from './env';
 import { markSuiteFills, runConformance, suitePassed, type StepResult } from './exchange/conformance';
 import { connectAccount, exchangeNamed, keysFor } from './exchange/registry';
-import type { Exchange } from './exchange/types';
+import type { Exchange, Venue } from './exchange/types';
 import { blofin } from './exchanges/blofin';
 import { FakeBlofin } from './exchanges/blofin/fake';
+import { keyLines, renderKeys } from './keys';
 import { log } from './log';
 import { awaitSource, familyLabel, onThisMachine, pinIpFamily, pinSource } from './net';
 import { maskId, notFollowedBefore, preflight, refuseUnlessReady, requestBudget } from './preflight';
@@ -194,6 +198,7 @@ async function checkCommand(flags: string[]): Promise<void> {
   for (const finding of notFollowedBefore(traderNames(settings), kept?.lastFollowed() ?? null)) console.log(`warning: ${finding.text}`);
   if (settings.mode === 'dry') {
     console.log('dry mode: no key is needed; each sub-account is simulated in the process. Ready to start.');
+    console.log('("pnpm keys" names the .env lines each trader will need on demo.)');
     return;
   }
   // Named first, so it shows whatever the keys say (a missing key stops the reading below).
@@ -235,6 +240,24 @@ async function statusCommand(flags: string[]): Promise<void> {
       console.log(`  could not read it: ${toErrorMessage(error)}`);
     }
   }
+}
+
+/** `pnpm keys`: which .env line goes with which trader, and whether each is set (`keys.ts`). */
+function keysCommand(flags: string[]): void {
+  const file = flagValue(flags, '--config') ?? DEFAULT_CONFIG;
+  const named = flagValue(flags, '--trader')?.split(',').map(name => name.trim()).filter(Boolean);
+  // A trader can be looked up before there is a config.json; BloFin is then the exchange.
+  const settings = named && !existsSync(file) ? null : loadConfig(file);
+  const factory = exchangeNamed(settings?.exchange ?? 'blofin');
+  const asked: Venue | null = flags.includes('--live') ? 'live' : flags.includes('--demo') ? 'demo' : null;
+  const mode: Venue = asked ?? (settings?.mode === 'live' ? 'live' : 'demo');
+  const why = !asked && settings?.mode === 'dry'
+    ? `${path.basename(file)}'s mode is dry, which needs no key: these are for "mode": "demo" ("pnpm keys -- --live" for live).`
+    : undefined;
+  const inConfig = new Map(settings?.traders.map(trader => [trader.name, `${trader.strategy}${riskText(trader.riskPercent)}`]) ?? []);
+  const traders = (named ?? [...inConfig.keys()]).map(name => ({ name, note: inConfig.get(name) ?? (settings ? `not in ${path.basename(file)}` : undefined) }));
+  if (!traders.length) throw new ConfigError('no trader: config.json lists none, and no --trader was given');
+  console.log(renderKeys(factory, mode, keyLines(factory, mode, traders), why));
 }
 
 async function setupCommand(flags: string[]): Promise<void> {
@@ -485,12 +508,13 @@ async function main(): Promise<void> {
   if (command === 'serve') await serveCommand(flags);
   else if (command === 'check') await checkCommand(flags);
   else if (command === 'status') await statusCommand(flags);
+  else if (command === 'keys') keysCommand(flags);
   else if (command === 'setup') await setupCommand(flags);
   else if (command === 'conformance') await conformanceCommand(flags);
   else if (command === 'verify') await verifyCommand(flags);
   else if (command === 'ready') await readyCommand(flags);
   else if (command === 'config-from-env') configFromEnvCommand(flags);
-  else throw new ConfigError(`no command "${command}": serve, check, status, setup, verify, conformance, ready or config-from-env`);
+  else throw new ConfigError(`no command "${command}": serve, check, status, keys, setup, verify, conformance, ready or config-from-env`);
 }
 
 // The service logs JSON lines for the journal; the commands a person runs by hand answer in plain text.

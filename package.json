@@ -12,6 +12,7 @@
     "start": "tsx src/main.ts serve",
     "check": "tsx src/main.ts check",
     "status": "tsx src/main.ts status",
+    "keys": "tsx src/main.ts keys",
     "setup-accounts": "tsx src/main.ts setup",
     "conformance": "tsx src/main.ts conformance",
     "verify": "tsx src/main.ts verify",

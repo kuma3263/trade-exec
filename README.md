@@ -14,7 +14,8 @@ stop can fill worse than its price, an exchange can go down, and software has bu
 with your own keys and your own money, at your own risk, and whether you may use an exchange from
 where you live is for you to check.
 
-- **Your choices**: which traders to follow (any of the ones the engine follows), and for each one
+- **Your choices**: which traders to follow (any of the ones the engine follows: [The traders and
+  their keys](#the-traders-and-their-keys)), and for each one
   his strategy: `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)). They go in
   `config.json`; `.env` holds only your exchange keys.
 - **Your setup**: a computer that is always on (at home, or an AWS Lightsail server), an IP address
@@ -38,15 +39,16 @@ AI agents: read `AGENTS.md` first.
 2. [Exchanges](#exchanges)
 3. [What you need](#what-you-need)
 4. [Keys and secrets](#keys-and-secrets)
-5. [A stable address for your keys](#a-stable-address-for-your-keys)
-6. [Set up on a home computer](#set-up-on-a-home-computer)
-7. [Set up on AWS Lightsail](#set-up-on-aws-lightsail)
-8. [Connect to the engine](#connect-to-the-engine)
-9. [Before real money](#before-real-money)
-10. [Settings](#settings)
-11. [Commands and API](#commands-and-api)
-12. [When it won't start](#when-it-wont-start)
-13. [Licence](#licence)
+5. [The traders and their keys](#the-traders-and-their-keys)
+6. [A stable address for your keys](#a-stable-address-for-your-keys)
+7. [Set up on a home computer](#set-up-on-a-home-computer)
+8. [Set up on AWS Lightsail](#set-up-on-aws-lightsail)
+9. [Connect to the engine](#connect-to-the-engine)
+10. [Before real money](#before-real-money)
+11. [Settings](#settings)
+12. [Commands and API](#commands-and-api)
+13. [When it won't start](#when-it-wont-start)
+14. [Licence](#licence)
 
 ## The strategies
 
@@ -174,7 +176,8 @@ whether you may use it where you live, not where your copy runs. Check them befo
   your copy runs on the engine's own machine.
 - **One sub-account per trader** on the exchange, each with its own funds and its own API key. The
   copy does not start unless every trader you name has one (`pnpm check` says what is missing).
-- **From the engine's owner**: the names of the traders the engine follows. The engine's public key
+- **The traders' names**, exactly as the engine writes them: [The traders and their
+  keys](#the-traders-and-their-keys) lists them with their key names. The engine's public key
   (`enginePublicKey`, not a secret) is already in `config.example.json`.
 - **Where you live**: check the exchange's terms for your country ([Exchanges](#exchanges)).
   Running the copy on a server in another country does not change whose account it is.
@@ -202,7 +205,8 @@ Your exchange keys can trade your money. Treat them like passwords:
 - **`.env` holds the keys and nothing else.** Every other setting is in `config.json`, and a copy
   with an old setting (`EXEC_…`) left in `.env` won't start until it is moved there.
 
-The key names in `.env` (`.env.example` lists them): `<EXCHANGE>_<MODE>_<TRADER>_API_<PART>`,
+The key names in `.env` (every trader's are under [The traders and their
+keys](#the-traders-and-their-keys), and in `.env.example`): `<EXCHANGE>_<MODE>_<TRADER>_API_<PART>`,
 EXCHANGE `BLOFIN` or `BYBIT`, MODE `LIVE` or `DEMO`, the trader's name in capitals with `-` written
 as `_`, and one line per part of the exchange's key ([Exchanges](#exchanges)). For `trader-phantom`
 on live:
@@ -225,6 +229,39 @@ Each exchange's demo trading has keys of its own, made in its demo mode, for `"m
 - **Bybit**: a system-generated (HMAC) key, Read-Write, with only contract trading (orders and
   positions) ticked: no Transfer, no Withdraw, no sub-account management. Bound to an IP it never
   expires; bound to none it expires after three months, and the copy refuses it on live.
+
+## The traders and their keys
+
+The traders the engine follows (on 17 Dec 2026), and the `.env` lines for each one's key on BloFin.
+Write the name in `config.json` exactly as in the first column, and put each trader's key, made in
+**his own sub-account**, on the lines with his name. `.env.example` has every line below.
+
+| `name` in `config.json` | His demo key in `.env` (`"mode": "demo"`) | His live key in `.env` (`"mode": "live"`) |
+| --- | --- | --- |
+| `raizel` | `BLOFIN_DEMO_RAIZEL_API_KEY`<br>`BLOFIN_DEMO_RAIZEL_API_SECRET`<br>`BLOFIN_DEMO_RAIZEL_API_PASSPHRASE` | `BLOFIN_LIVE_RAIZEL_API_KEY`<br>`BLOFIN_LIVE_RAIZEL_API_SECRET`<br>`BLOFIN_LIVE_RAIZEL_API_PASSPHRASE` |
+| `ryukxbt` | `BLOFIN_DEMO_RYUKXBT_API_KEY`<br>`BLOFIN_DEMO_RYUKXBT_API_SECRET`<br>`BLOFIN_DEMO_RYUKXBT_API_PASSPHRASE` | `BLOFIN_LIVE_RYUKXBT_API_KEY`<br>`BLOFIN_LIVE_RYUKXBT_API_SECRET`<br>`BLOFIN_LIVE_RYUKXBT_API_PASSPHRASE` |
+| `trader-phantom` | `BLOFIN_DEMO_TRADER_PHANTOM_API_KEY`<br>`BLOFIN_DEMO_TRADER_PHANTOM_API_SECRET`<br>`BLOFIN_DEMO_TRADER_PHANTOM_API_PASSPHRASE` | `BLOFIN_LIVE_TRADER_PHANTOM_API_KEY`<br>`BLOFIN_LIVE_TRADER_PHANTOM_API_SECRET`<br>`BLOFIN_LIVE_TRADER_PHANTOM_API_PASSPHRASE` |
+| `shinnigami` | `BLOFIN_DEMO_SHINNIGAMI_API_KEY`<br>`BLOFIN_DEMO_SHINNIGAMI_API_SECRET`<br>`BLOFIN_DEMO_SHINNIGAMI_API_PASSPHRASE` | `BLOFIN_LIVE_SHINNIGAMI_API_KEY`<br>`BLOFIN_LIVE_SHINNIGAMI_API_SECRET`<br>`BLOFIN_LIVE_SHINNIGAMI_API_PASSPHRASE` |
+| `trader-gauls` | `BLOFIN_DEMO_TRADER_GAULS_API_KEY`<br>`BLOFIN_DEMO_TRADER_GAULS_API_SECRET`<br>`BLOFIN_DEMO_TRADER_GAULS_API_PASSPHRASE` | `BLOFIN_LIVE_TRADER_GAULS_API_KEY`<br>`BLOFIN_LIVE_TRADER_GAULS_API_SECRET`<br>`BLOFIN_LIVE_TRADER_GAULS_API_PASSPHRASE` |
+| `nurse-neil` | `BLOFIN_DEMO_NURSE_NEIL_API_KEY`<br>`BLOFIN_DEMO_NURSE_NEIL_API_SECRET`<br>`BLOFIN_DEMO_NURSE_NEIL_API_PASSPHRASE` | `BLOFIN_LIVE_NURSE_NEIL_API_KEY`<br>`BLOFIN_LIVE_NURSE_NEIL_API_SECRET`<br>`BLOFIN_LIVE_NURSE_NEIL_API_PASSPHRASE` |
+| `cbs` | `BLOFIN_DEMO_CBS_API_KEY`<br>`BLOFIN_DEMO_CBS_API_SECRET`<br>`BLOFIN_DEMO_CBS_API_PASSPHRASE` | `BLOFIN_LIVE_CBS_API_KEY`<br>`BLOFIN_LIVE_CBS_API_SECRET`<br>`BLOFIN_LIVE_CBS_API_PASSPHRASE` |
+| `paladin` | `BLOFIN_DEMO_PALADIN_API_KEY`<br>`BLOFIN_DEMO_PALADIN_API_SECRET`<br>`BLOFIN_DEMO_PALADIN_API_PASSPHRASE` | `BLOFIN_LIVE_PALADIN_API_KEY`<br>`BLOFIN_LIVE_PALADIN_API_SECRET`<br>`BLOFIN_LIVE_PALADIN_API_PASSPHRASE` |
+| `onepiecexbt` | `BLOFIN_DEMO_ONEPIECEXBT_API_KEY`<br>`BLOFIN_DEMO_ONEPIECEXBT_API_SECRET`<br>`BLOFIN_DEMO_ONEPIECEXBT_API_PASSPHRASE` | `BLOFIN_LIVE_ONEPIECEXBT_API_KEY`<br>`BLOFIN_LIVE_ONEPIECEXBT_API_SECRET`<br>`BLOFIN_LIVE_ONEPIECEXBT_API_PASSPHRASE` |
+| `joelxbt` | `BLOFIN_DEMO_JOELXBT_API_KEY`<br>`BLOFIN_DEMO_JOELXBT_API_SECRET`<br>`BLOFIN_DEMO_JOELXBT_API_PASSPHRASE` | `BLOFIN_LIVE_JOELXBT_API_KEY`<br>`BLOFIN_LIVE_JOELXBT_API_SECRET`<br>`BLOFIN_LIVE_JOELXBT_API_PASSPHRASE` |
+
+- **On Bybit**: the same names starting with `BYBIT` instead of `BLOFIN`, and no `_API_PASSPHRASE`
+  line (`BYBIT_DEMO_RAIZEL_API_KEY`, `BYBIT_DEMO_RAIZEL_API_SECRET`).
+- **One sub-account per trader, named after him** (`raizel`, `ryukxbt`, …), so you can tell them
+  apart, and each key made while logged in to that one. A key from another trader's sub-account on
+  his lines would put his trades in the wrong account: `pnpm check` refuses two traders on one
+  account, but it can't know which sub-account you meant for whom.
+- **`pnpm keys`** prints the lines your `config.json` needs, for its exchange and mode, and whether
+  each is set (never a value); `pnpm keys -- --live` the live ones, `pnpm keys -- --trader joelxbt`
+  any trader's.
+- **The engine's owner may add or drop a trader.** After its first snapshot your copy's log names
+  every trader the engine runs, and a trader in your `config.json` that it doesn't follow (a misspelt
+  name, or one it dropped) is an error event ([Connect to the engine](#connect-to-the-engine)). Ask
+  the engine's owner if one you want isn't in the table.
 
 ## A stable address for your keys
 
@@ -596,6 +633,7 @@ exchange has one, `_API_PASSPHRASE`, for each trader ([Keys and secrets](#keys-a
 pnpm check                      # config.json, .env and every sub-account, as start checks them
 pnpm start                      # the service (dry or demo); -- --live for real money
 pnpm status                     # each sub-account: key, modes, equity, positions with their stops, orders
+pnpm keys [-- --live] [--trader <a,b>]   # the .env lines each trader needs, and whether each is set (never a value)
 pnpm setup-accounts -- --yes    # one-way positions and isolated margin on each sub-account holding nothing
 pnpm verify -- --yes [--live] [--trader <name>]   # the key test: an order placed and cancelled per sub-account (service stopped)
 pnpm ready [-- --url https://…]  # everything the engine needs from this copy, checked (service running); then your line

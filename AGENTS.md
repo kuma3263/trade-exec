@@ -295,6 +295,14 @@ carry the strategy per account; the answer has no top-level `strategy` any more.
   `envPrefix`, MODE `LIVE` or `DEMO`, the trader upper-cased with other characters as `_`, PART each
   of the exchange's `keyParts` (BloFin: `BLOFIN_LIVE_TRADER_PHANTOM_API_KEY`, `_SECRET`,
   `_PASSPHRASE`; Bybit: `BYBIT_LIVE_TRADER_PHANTOM_API_KEY`, `_SECRET`).
+- **Which key goes with which trader** (the owner's ask, 2026-12-17): README's "The traders and their
+  keys" lists every trader the engine follows, by the name `config.json` takes, with his BloFin demo
+  and live lines, and `.env.example` has every one of those lines, empty. When the engine's owner
+  follows or drops a trader, change both (`keys.test.ts` checks they list the same traders, each with
+  the names `keyVarNames` makes). `pnpm keys` (`src/keys.ts`) prints the lines config.json's traders
+  (or `--trader a,b`) need, for its exchange and mode (`--live`, `--demo`), and whether each holds
+  anything: never a value, so an agent may run it to tell a person which line takes which key, and to
+  see that they filled it, without opening `.env`.
 
 ### Real money needs two switches
 `"mode": "live"` in `config.json` **and** `--live` on the command line (`pnpm start -- --live`). Either
@@ -542,11 +550,12 @@ doesn't list is refused per entry (an error event), not by the client.
 
 | File | Role |
 | --- | --- |
-| `src/main.ts` | The commands: `serve` (checks, then the API and the pass), `check`, `status`, `setup`, `verify`, `conformance`, `ready`; exit codes |
+| `src/main.ts` | The commands: `serve` (checks, then the API and the pass), `check`, `status`, `keys`, `setup`, `verify`, `conformance`, `ready`; exit codes |
+| `src/keys.ts` | `pnpm keys`: each trader's `.env` lines and whether each is set, never a value |
 | `src/config.ts` | The settings from `config.json` (`loadConfig`, `loadSettings`: zod, strict, every problem at once), each trader's strategy and `riskPercent`, the engine's public key |
 | `src/env.ts` | `.env` (the exchange keys only), `leftoverVariables`, `ConfigError` and `EX_CONFIG` |
 | `src/net.ts` | `pinIpFamily`: every connection over the config's address family only; `pinSource`: from its `sourceAddress` only, and `awaitSource`, the start's wait for that address |
-| `config.example.json`, `.env.example` | Every setting with its default; the key names |
+| `config.example.json`, `.env.example` | Every setting with its default; every followed trader's key lines, empty |
 | `src/build.ts` | One account per trader: his key from `.env` (or a simulated sub-account in dry mode) |
 | `src/preflight.ts` | The check before the start: every trader's sub-account, its key and modes; the request budget; the last follow list |
 | `src/proofs.ts` | What this machine has proven (`proofs.json`): each exchange client's suite pass and each trader's last key test; the gate for any exchange but BloFin (`provenProblem`, `refuseUnproven`) |

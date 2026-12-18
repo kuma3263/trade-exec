@@ -45,8 +45,9 @@ Ask all of these at once, before running any command:
    before the copy can trade on Bybit, even on demo, it must pass the exchange suite on Bybit's demo
    (step 7). A dry copy on Bybit can still be set up and connected now.
 4. **Which traders, each with a strategy**: `one-r-and-out` or `copy-him` (README, "The
-   strategies"). If they don't know the names yet, keep the two in `config.example.json`: after the
-   first snapshot, the log names every trader the engine runs.
+   strategies"). Show them the names from README, "The traders and their keys": a name goes in
+   `config.json` exactly as written there. If they want one who isn't there, the engine's owner has to
+   follow him first. After the first snapshot the log names every trader the engine runs.
 5. **How much to risk per trade, for each trader** (`riskPercent`, required: the copy won't start
    without it, and there is no default, so never pick one for them). The copy sizes each trade
    itself, so that a full-size trade of that trader loses this % of his sub-account if its stop is
@@ -228,9 +229,13 @@ Only when the person asks, one step at a time:
 1. **Demo.** On the exchange, in its demo mode, they make one sub-account per trader, and in each
    sub-account one API key: Read and Trade only, bound to the address `pnpm ready` shows under "The
    address the exchange sees" (the `sourceAddress` of step 3 at home, the static IP on a server;
-   README, "A stable address for your keys"). Tell them the variable names for their traders
-   (`<EXCHANGE>_DEMO_<TRADER>_API_KEY`, `_API_SECRET`, plus `_API_PASSPHRASE` on BloFin). If there
-   is no `.env` yet, run `cp .env.example .env && chmod 600 .env`, then let them type the keys in.
+   README, "A stable address for your keys"). Suggest naming each sub-account after its trader, so
+   they can tell them apart. Run `pnpm keys -- --demo` and show them what it prints: for each trader
+   in `config.json`, the exact `.env` lines his key goes on (`BLOFIN_DEMO_RAIZEL_API_KEY`, …) and
+   whether each is set. It prints names, never a value, so you may run it as often as you like. If
+   there is no `.env` yet, run `cp .env.example .env && chmod 600 .env` (it has every followed
+   trader's lines, empty), then let them type each key on its trader's lines, from that trader's own
+   sub-account. Run `pnpm keys -- --demo` again: every line `set`.
    After that: `"mode": "demo"`, `pnpm check`, `pnpm setup-accounts -- --yes` (ask first),
    `pnpm check` again.
 
@@ -268,6 +273,7 @@ Only when the person asks, one step at a time:
    One thing it can't see: BloFin's API doesn't say whether a key has Transfer ticked. Ask the
    person to look at each key's permissions on BloFin: Read and Trade, nothing else.
 3. **Live.** README, "Before real money", and only after days on demo. Before you change either
-   switch, tell them what it means: real orders with their own money. The key test runs on the live
-   sub-accounts too (`pnpm verify -- --yes --live`, the service stopped), before `--live` goes into the
+   switch, tell them what it means: real orders with their own money. Live keys go on each trader's
+   `LIVE` lines (`pnpm keys -- --live` prints them and whether each is set), each made in that trader's
+   own live sub-account. The key test runs on the live sub-accounts too (`pnpm verify -- --yes --live`, the service stopped), before `--live` goes into the
    service.
