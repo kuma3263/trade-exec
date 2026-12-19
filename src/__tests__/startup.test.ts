@@ -114,10 +114,10 @@ describe('the settings, from the JSON config', () => {
   });
 
   it('names every problem at once, as a setting a person must fix', () => {
-    const text = problemsOf({ ...base, exchange: 'mexc', mode: 'paper', reconcileSeconds: 1, traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
+    const text = problemsOf({ ...base, exchange: 'okx', mode: 'paper', reconcileSeconds: 1, traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
     for (const part of [/mode/, /reconcileSeconds/]) expect(text).toMatch(part);
-    const text2 = problemsOf({ ...base, exchange: 'mexc', traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
-    for (const part of [/no exchange "mexc" \(there is blofin/, /raizel named twice/]) expect(text2).toMatch(part);
+    const text2 = problemsOf({ ...base, exchange: 'okx', traders: [{ name: 'raizel', strategy: 'copy-him', riskPercent: 1 }, { name: 'raizel', strategy: 'copy-him', riskPercent: 1 }] });
+    for (const part of [/no exchange "okx" \(there is blofin/, /raizel named twice/]) expect(text2).toMatch(part);
   });
 
   it('keeps .env for the keys alone: a setting left there is named, never its value, and the engine\'s private key is refused', () => {

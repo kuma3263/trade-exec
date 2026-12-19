@@ -103,8 +103,12 @@ export function keyTestsFor(exchange: string, mode: Venue, file: string = PROOFS
 
 const day = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
-/** What to run for a pass, in the words of every message that asks for one. */
-export const SUITE_COMMAND = 'with "mode": "demo" in config.json and the service stopped, run pnpm conformance -- --trader <one of your traders> --yes (about 10 minutes on the smallest size, demo money; README, "Exchanges")';
+/** What to run for a pass, in the words of every message that asks for one: on demo, or on live where the exchange has none (MEXC). */
+export function suiteCommand(factory: ExchangeFactory): string {
+  return factory.hasDemo
+    ? 'with "mode": "demo" in config.json and the service stopped, run pnpm conformance -- --trader <one of your traders> --yes (about 10 minutes on the smallest size, demo money; README, "Exchanges")'
+    : `${factory.label} has no demo, so the suite runs on live: with "mode": "live" in config.json and the service stopped, run pnpm conformance -- --trader <one of your traders> --yes --live (about 10 minutes on the smallest size, a few taker fees in REAL MONEY; README, "Exchanges")`;
+}
 
 /**
  * Why the service may not run on this exchange yet, or null: a trusted client, dry mode (nothing
@@ -114,9 +118,9 @@ export function provenProblem(factory: ExchangeFactory, mode: 'dry' | Venue, fil
   if (factory.trusted || mode === 'dry') return null;
   const proof = readProofs(file).suites[factory.name];
   const why = `${factory.label}'s client has only been run against a fake of ${factory.label}, not beside the engine as BloFin's has`;
-  if (!proof) return `${why}: before the service trades on ${factory.label}, demo or live, it must pass the exchange suite on ${factory.label} itself, on this machine: ${SUITE_COMMAND}`;
-  if (proof.suite < SUITE_VERSION) return `${factory.label}'s client passed an older exchange suite (version ${proof.suite}, ${day(proof.at)}); this one asks more (version ${SUITE_VERSION}): ${SUITE_COMMAND}`;
-  if (proof.fingerprint !== (fingerprint ?? clientFingerprint(factory.name))) return `${factory.label}'s client has changed since it passed the exchange suite (${day(proof.at)}): ${SUITE_COMMAND}`;
+  if (!proof) return `${why}: before the service trades on ${factory.label}, demo or live, it must pass the exchange suite on ${factory.label} itself, on this machine: ${suiteCommand(factory)}`;
+  if (proof.suite < SUITE_VERSION) return `${factory.label}'s client passed an older exchange suite (version ${proof.suite}, ${day(proof.at)}); this one asks more (version ${SUITE_VERSION}): ${suiteCommand(factory)}`;
+  if (proof.fingerprint !== (fingerprint ?? clientFingerprint(factory.name))) return `${factory.label}'s client has changed since it passed the exchange suite (${day(proof.at)}): ${suiteCommand(factory)}`;
   return null;
 }
 

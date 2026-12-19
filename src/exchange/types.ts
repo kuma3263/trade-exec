@@ -50,6 +50,11 @@ export interface InstrumentInfo {
   lotSize: string;
   /** The smallest order, in contracts. */
   minSize: string;
+  /**
+   * The smallest order's value in USDT at its own price, where the exchange has one beside `minSize`
+   * (MEXC: 5 USDT, its error 7008; not in its contract list). Unset: none.
+   */
+  minNotional?: string;
   /** The step of a price. */
   tickSize: string;
   maxLeverage: number;
@@ -111,7 +116,7 @@ export interface OrderInfo {
   instId: string;
   side: Side;
   /** As the exchange has it: an order placed by hand may be a market order or something else. */
-  type: 'limit' | 'post_only' | 'market' | 'other';
+  type: 'limit' | 'post_only' | 'fok' | 'market' | 'other';
   price: string | null;
   /** Contracts ordered, and filled so far. */
   size: string;
@@ -151,8 +156,13 @@ export interface FillInfo {
 export interface NewOrder {
   instId: string;
   side: Side;
-  /** Limits only: `post_only` is cancelled by the exchange rather than take liquidity. */
-  type: 'limit' | 'post_only';
+  /**
+   * Limits only: `post_only` is cancelled by the exchange rather than take liquidity; `fok`
+   * (fill-or-kill) fills whole at its price or better at once, or is cancelled with nothing filled.
+   * `fok` is sent only to an exchange with `fillOrKillEntries`, and there every order that can open a
+   * position is one.
+   */
+  type: 'limit' | 'post_only' | 'fok';
   price: string;
   /** Contracts. */
   size: string;
@@ -171,6 +181,14 @@ export interface Exchange {
   readonly keyRejected: boolean;
   /** Requests sent so far (the conformance check counts them). */
   readonly requests: number;
+  /**
+   * The exchange protects an order with its attached stop-loss only once the whole order has filled
+   * (MEXC): a part filled would be a position with no stop. On such an exchange every order that can
+   * open a position is fill-or-kill (`NewOrder.type` `fok`), which fills whole at once or not at all
+   * and never rests: the guard refuses any other, and the service enters by sending one when the book
+   * is at the price (`working.ts`). Absent: false.
+   */
+  readonly fillOrKillEntries?: boolean;
 
   // Public data: no key needed.
   instruments(): Promise<InstrumentInfo[]>;

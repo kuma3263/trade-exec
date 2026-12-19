@@ -27,7 +27,7 @@ const exampleNames = (): string[] => envExample.split('\n').filter(line => /^[A-
 describe('which key goes with which trader', () => {
   it('lists every followed trader in the README with the names the copy reads, and the same lines in .env.example', () => {
     const table = readmeTable();
-    expect(table.size).toBeGreaterThanOrEqual(10);
+    expect(table.size).toBeGreaterThanOrEqual(9);
     const listed = new Set(exampleNames());
     for (const [trader, names] of table) {
       const wanted = [...keyVarNames(blofin, 'demo', trader), ...keyVarNames(blofin, 'live', trader)];

@@ -8,7 +8,9 @@
  *
  * - `placeEntry` LIMIT: an entry at his price (post-only ones kept off the other side of the book).
  *   OPEN: an entry at the market, as a post-only limit at the book, moved with it for up to a
- *   minute. Both sized by this copy (`sizing.ts`: its equity, the trader's riskPercent, his R, the
+ *   minute. On an exchange whose entries are fill-or-kill (`Exchange.fillOrKillEntries`: MEXC) nothing
+ *   rests: both are worked (`working.ts`) by fill-or-kill limits sent when the book is at the price,
+ *   LIMIT at his price and never past it, OPEN up to `entryChaseMax` past the engine's. Both sized by this copy (`sizing.ts`: its equity, the trader's riskPercent, his R, the
  *   entry and the stop; never the paper's size), with the stop attached to the order itself, so the
  *   exchange protects the fill the moment it happens.
  * - `moveStop`: the new stop is placed first; the old one is cancelled only once the new is live.
@@ -24,12 +26,12 @@ import type { Account, ExecContext } from './account';
 import type { Direction } from './contract';
 import { d, Dec, floorTo, plain, ZERO } from './decimal';
 import { DuplicateClientId, isRefusal } from './exchange/errors';
-import { coinOf, contractsFor, priceOn } from './exchange/instruments';
+import { coinOf, contractsFor, priceOn, smallestAt } from './exchange/instruments';
 import type { Exchange } from './exchange/types';
 import { riskSize } from './sizing';
 import type { DesiredRow } from './store';
 import { sleep as realSleep } from './util';
-import { advance, derivedId, priceAtMarket, type Orders, type Step } from './working';
+import { advance, derivedId, fillOrKillPrice, priceAtMarket, type Orders, type Step } from './working';
 
 /**
  * How a post-only entry is checked once placed: up to this many looks at the order itself, this far
@@ -118,8 +120,10 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
   if (long ? d(from).lte(stop) : d(from).gte(stop)) return refused(`the entry ${from} is not ${long ? 'above' : 'below'} the stop ${stop}`);
   const coinName = instId.replace(/-USDT$/, '');
   const percent = account.riskPercent;
+  // A fill-or-kill entry takes liquidity: the taker fee.
+  const fillOrKill = client.fillOrKillEntries === true;
   const sized = riskSize({
-    equity: d(equity), riskPercent: percent, risk: hisRisk, direction, coin: coinName, price: d(from), stop: d(stop), maker: args.kind === 'OPEN' || args.postOnly, costs: ctx.costs,
+    equity: d(equity), riskPercent: percent, risk: hisRisk, direction, coin: coinName, price: d(from), stop: d(stop), maker: !fillOrKill && (args.kind === 'OPEN' || args.postOnly), costs: ctx.costs,
   });
   const riskText = `${sized.budget.toFixed(2)} USDT at its stop (${plain(percent)}% of the sub-account's ${d(equity).toFixed(2)} USDT${hisRisk.eq(1) ? '' : ` × his ${plain(hisRisk)}R`})`;
   let contracts = contractsFor(spec, sized.coins);
@@ -129,7 +133,11 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
 
   let orderType: 'limit' | 'post_only';
   let price: string;
-  if (args.kind === 'LIMIT') {
+  if (fillOrKill) {
+    // The most it may fill at: his price for a resting entry, the engine's plus the chase for one at the market.
+    orderType = 'limit';
+    price = fillOrKillPrice(spec, long, d(from), args.kind === 'LIMIT' ? 'rest' : 'chase', ctx.limits.entryChaseMax);
+  } else if (args.kind === 'LIMIT') {
     let want = d(args.price!);
     if (args.postOnly) {
       // Never across the book: the exchange cancels a post-only order that would take liquidity.
@@ -143,6 +151,12 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     price = priceAtMarket(spec, side, ticker, 'join', ctx.limits.crossCap);
   }
   if (long ? d(price).lte(stop) : d(price).gte(stop)) return refused(`the entry ${price} is not ${long ? 'above' : 'below'} the stop ${stop}`);
+  // The exchange's smallest order at this price: more than its minimum in contracts where it also has a
+  // minimum value (MEXC: 5 USDT).
+  const smallest = smallestAt(spec, d(price));
+  if (contracts.lt(smallest)) {
+    return refused(`too small for the exchange: risking ${riskText} buys ${plain(coinOf(spec, contracts))} ${coinName}, worth ${coinOf(spec, contracts).mul(d(price)).toFixed(2)} USDT at ${price}, under its smallest order of ${plain(coinOf(spec, smallest))} ${coinName}${spec.minNotional ? ` (it takes no order worth under ${plain(spec.minNotional)} USDT)` : ''}`);
+  }
   // Its margin and entry fee come out of the room the sub-account has: at most maxMarginShare of its
   // equity, and no more than is available. A size over it is shrunk to fit, so it risks less than it
   // was sized for, never more; refused only when not even the smallest size fits (2026-12-17: a risk
@@ -156,8 +170,8 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
   let shrunk = '';
   if (contracts.mul(perContract).gt(room)) {
     const fits = floorTo(Dec.max(ZERO, room).div(perContract), spec.lotSize);
-    if (fits.lt(spec.minSize)) {
-      return refused(`its margin and fee, ${contracts.mul(perContract).toFixed(2)} USDT, are more than ${roomText}, and even the smallest entry (${plain(spec.minSize)} contract${spec.minSize.eq(1) ? '' : 's'}, ${spec.minSize.mul(perContract).toFixed(2)} USDT) doesn't fit`);
+    if (fits.lt(smallest)) {
+      return refused(`its margin and fee, ${contracts.mul(perContract).toFixed(2)} USDT, are more than ${roomText}, and even the smallest entry (${plain(smallest)} contract${smallest.eq(1) ? '' : 's'}, ${smallest.mul(perContract).toFixed(2)} USDT) doesn't fit`);
     }
     shrunk = `; shrunk from ${plain(contracts)} contracts to fit ${roomText}, so it risks less than it was sized for`;
     contracts = fits;
@@ -174,6 +188,21 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     instId, direction, stop, tp: args.tp, positionKey: args.positionKey, entryKey: args.entryKey, entryId: null,
     full: plain(contracts), refSize: args.refSize, entered: args.entered, work: null, updatedAt: now,
   };
+
+  if (fillOrKill) {
+    // Nothing rests on this exchange: a fill-or-kill limit goes each pass the book is at its price (`working.ts`).
+    const mode = args.kind === 'LIMIT' ? 'rest' : 'chase';
+    await ctx.store.setDesired(account.trader, {
+      ...row,
+      work: {
+        kind: 'ENTRY', clientOrderId: null, seed: args.id, n: 0, size: plain(contracts), since: now, crossAt: null,
+        giveUpAt: mode === 'chase' ? now + ctx.limits.entryChaseMs : null, anchor: from, capRisk: true, fillOrKill: mode, why: what,
+      },
+    });
+    const step = await advance(account, client, ctx, instId, orders);
+    if (step.state === 'gave-up') return refused(step.detail);
+    return { state: step.state === 'done' ? 'placed' : 'working', detail: `${what}: ${side} ${sizeText}, stop ${stop}, as fill-or-kill limits at up to ${price}; ${step.detail}`, orders };
+  }
 
   if (args.kind === 'OPEN') {
     // At the market, as a limit: worked at the book until it fills (`working.ts`).
@@ -244,11 +273,13 @@ export async function ensureStop(client: Exchange, instId: string, stop: string,
   const stops = pending.filter(row => row.trigger !== null);
   const same = stops.filter(row => d(row.trigger!).eq(want));
   let outcome: 'kept' | 'placed' = 'kept';
+  let placedId: string | null = null;
   if (!same.length) {
     const last = d((await client.ticker(instId)).last);
     if (long ? last.lte(want) : last.gte(want)) return 'past';
     try {
       const placed = await client.placeStop({ instId, side: long ? 'sell' : 'buy', trigger: stop, clientOrderId });
+      placedId = placed.stopId;
       orders.push({ clientOrderId, orderId: placed.stopId, what: `stop at ${stop}` });
     } catch (error) {
       if (!(error instanceof DuplicateClientId)) throw error;
@@ -256,8 +287,9 @@ export async function ensureStop(client: Exchange, instId: string, stop: string,
     outcome = 'placed';
   }
   // Only now, with the new stop live, do the others go. Stops at the same price stay: an entry
-  // filled in pieces has one attached to each piece.
-  for (const old of stops.filter(row => !d(row.trigger!).eq(want))) {
+  // filled in pieces has one attached to each piece. The stop just placed stays whatever price it was
+  // read at: an exchange that keeps one stop on a position (MEXC) moves that one to the new price.
+  for (const old of stops.filter(row => !d(row.trigger!).eq(want) && row.stopId !== placedId)) {
     await client.cancelStop(instId, old.stopId);
     orders.push({ clientOrderId: old.clientOrderId, orderId: old.stopId, what: `cancelled the stop at ${old.trigger}` });
   }

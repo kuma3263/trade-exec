@@ -73,6 +73,13 @@ export interface Work {
    * fewer contracts). Absent on rows written before 2026-12-11.
    */
   capRisk?: boolean;
+  /**
+   * ENTRY on an exchange whose entries are fill-or-kill (`Exchange.fillOrKillEntries`): nothing rests;
+   * each pass a fill-or-kill limit for the contracts still missing is sent when the book is at its
+   * price. `rest`: the paper book's resting entry, at his price and never past it, until the paper book
+   * fills or drops it. `chase`: at the market, at most `entryChaseMax` past `anchor`, until `giveUpAt`.
+   */
+  fillOrKill?: 'rest' | 'chase';
   why: string;
 }
 

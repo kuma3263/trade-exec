@@ -149,9 +149,9 @@ describe('the exchange boundary', () => {
   });
 
   it('lists the exchanges, not the template, and names the ones it has when asked for another', () => {
-    expect(Object.keys(EXCHANGES)).toEqual(['blofin', 'bybit']);
+    expect(Object.keys(EXCHANGES)).toEqual(['blofin', 'bybit', 'mexc']);
     expect(EXCHANGES).not.toHaveProperty(template.name);
-    expect(() => exchangeNamed('mexc')).toThrow(/no exchange "mexc" \(there is blofin, bybit/);
+    expect(() => exchangeNamed('okx')).toThrow(/no exchange "okx" \(there is blofin, bybit, mexc/);
   });
 
   it('the template compiles to the interface and refuses to trade until it is written', async () => {

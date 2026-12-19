@@ -109,13 +109,15 @@ its size. The higher the percentage, the more trades are made smaller this way: 
 
 `"exchange"` in `config.json` picks one for the whole copy. Every exchange here keeps the two rules
 on its own servers: an entry's stop-loss is attached to the order and protects whatever part of it
-fills, and the stop can be moved on a resting entry without cancelling it. Exchanges that can't do
-both are not offered, whatever their size.
+fills, and the stop can be moved on a resting entry without cancelling it. MEXC protects only an
+order that has filled whole, so there every entry is fill-or-kill instead (below). Exchanges that
+can't do one or the other are not offered, whatever their size.
 
 | `"exchange"` | Demo | Key parts | Notes |
 | --- | --- | --- | --- |
 | `blofin` (default) | Yes | key, secret, passphrase | |
 | `bybit` | Yes (Bybit's demo trading) | key, secret | Its client must pass the exchange suite on Bybit's demo first (below). A Unified Trading Account on Bybit's global site (bybit.com). Accounts on Bybit's regional sites (EU, Turkey, Kazakhstan, Georgia, UAE, Indonesia, Japan, Hong Kong) can't use it, and Bybit refuses connections from the US. Isolated margin is set for the whole sub-account. Bybit limits how many sub-accounts an account may open: check yours before you choose traders. |
+| `mexc` | No | key, secret | Live only: MEXC has no demo for its futures API, so its client must pass the exchange suite on live first (real fees; below). MEXC's futures API is open only to accounts that passed its KYC, and its terms exclude several countries, the United States and Canada among them. Entries are fill-or-kill (below). |
 
 **Only BloFin's client has traded beside the engine.** The engine's owner has run it on BloFin's
 demo since 2026-12-10, and those two weeks shaped it: BloFin cancels a post-only order that would
@@ -145,20 +147,59 @@ more, needs a new pass (`pnpm check` says so). One thing no demo can show is an 
 in part (the exchange decides that), so the copy checks every position for its stop-loss every 10
 seconds and puts one on any that has none.
 
+**MEXC: entries are fill-or-kill.** MEXC's help pages say an order's attached stop-loss takes effect
+only once the whole order has filled, so a part filled would sit with no stop. So on MEXC no entry
+ever rests on the book: each pass (every 10 s) your copy sends a fill-or-kill limit, with its
+stop-loss attached, only when the book is at the price. It fills whole at once, its stop on the
+position from that fill, or is cancelled with nothing filled and tried again on the next pass.
+What that changes:
+
+- **His limit entries** wait in your copy, not on MEXC, and go when the ask (for a long) reaches his
+  price, never past it. A price that touches his for less than 10 s can be missed. If the engine's
+  paper position fills first, your copy enters at the book for up to a minute, at most 0.2% past his
+  price (`entryChaseSeconds`, `entryChaseMax`).
+- **Every entry pays the taker fee** (it takes liquidity), where elsewhere most entries pay the maker
+  fee.
+- **Entries at the market** go at the best price on the book, sized at that price, so a worse price
+  than the engine's buys fewer contracts, as on every exchange. A size the best price doesn't hold is
+  cancelled whole and tried again.
+- Closes and take-profits are the same as on every exchange: reduce-only limits.
+- MEXC's futures API says nothing about a key (which account, which IP addresses, expiry), so
+  `pnpm check` can't check those: make each trader's key in his own sub-account, Read and Trade
+  only, bound to your address, and run `pnpm verify -- --yes --live` to prove each one can trade.
+
+MEXC's client passed its suite on live on the engine owner's machine on 2026-12-17; the first two runs
+found MEXC's 5 USDT minimum order and that a close in one-way mode is sent as side 1 or 3 with
+`reduceOnly`, both fixed. Your machine still needs its own pass. MEXC takes no order worth under 5 USDT,
+so a trade sized smaller than that (a small balance, a low `riskPercent`, a wide stop) is refused and
+said in the engine's trade-exec channel.
+
+MEXC's exchange suite has 15 steps instead of 19: the steps of a resting entry (it rests, its stop
+moves, it is cancelled, a post-only one that would take, one at the bid) become one, a fill-or-kill
+entry under the price that must come back cancelled with nothing filled. On live it costs a few taker
+fees in real money on the smallest size. Run it only once your MEXC sub-accounts and keys are set up
+and your country is one MEXC serves:
+
+```bash
+systemctl --user stop trade-exec
+pnpm conformance -- --trader raizel --yes --live
+systemctl --user start trade-exec
+```
+
 Written but **not offered yet** (not in the list a copy can choose from):
 
 - **Bitget**: its help pages say an entry's stop-loss starts only once the whole order has filled,
   so a partly filled entry would be unprotected. Offered only once a test on Bitget's demo shows
-  otherwise.
+  otherwise, or once its client sends fill-or-kill entries as MEXC's does.
 - **KuCoin** (its Unified Trading Account): no demo, so the first test costs real fees, and its API
   is open to VIP1 accounts and above only.
 
-Checked and **not usable** under the two rules: Binance, OKX, Gate, MEXC, BingX, Phemex, Hyperliquid
+Checked and **not usable** under the two rules: Binance, OKX, Gate, BingX, Phemex, Hyperliquid
 (no stop attached to an order, no way to move it, or a whole-position stop only through an
 "algo order" endpoint this service never calls). BitMEX has closed.
 
 **Countries**: no exchange here serves the United States, and none serves Ontario or UK retail
-derivatives. Most exclude all of Canada, BloFin's own terms included. Each exchange's terms decide
+derivatives. Most exclude all of Canada, BloFin's and MEXC's own terms included. Each exchange's terms decide
 whether you may use it where you live, not where your copy runs. Check them before you put money in.
 
 ## What you need
@@ -207,7 +248,7 @@ Your exchange keys can trade your money. Treat them like passwords:
 
 The key names in `.env` (every trader's are under [The traders and their
 keys](#the-traders-and-their-keys), and in `.env.example`): `<EXCHANGE>_<MODE>_<TRADER>_API_<PART>`,
-EXCHANGE `BLOFIN` or `BYBIT`, MODE `LIVE` or `DEMO`, the trader's name in capitals with `-` written
+EXCHANGE `BLOFIN`, `BYBIT` or `MEXC`, MODE `LIVE` or `DEMO` (MEXC: `LIVE` only), the trader's name in capitals with `-` written
 as `_`, and one line per part of the exchange's key ([Exchanges](#exchanges)). For `trader-phantom`
 on live:
 
@@ -219,6 +260,9 @@ BLOFIN_LIVE_TRADER_PHANTOM_API_PASSPHRASE=
 # Bybit: key and secret
 BYBIT_LIVE_TRADER_PHANTOM_API_KEY=
 BYBIT_LIVE_TRADER_PHANTOM_API_SECRET=
+# MEXC: key and secret
+MEXC_LIVE_TRADER_PHANTOM_API_KEY=
+MEXC_LIVE_TRADER_PHANTOM_API_SECRET=
 ```
 
 Each exchange's demo trading has keys of its own, made in its demo mode, for `"mode": "demo"`.
@@ -229,6 +273,10 @@ Each exchange's demo trading has keys of its own, made in its demo mode, for `"m
 - **Bybit**: a system-generated (HMAC) key, Read-Write, with only contract trading (orders and
   positions) ticked: no Transfer, no Withdraw, no sub-account management. Bound to an IP it never
   expires; bound to none it expires after three months, and the copy refuses it on live.
+- **MEXC**: a key made in the trader's sub-account, futures Read and Trade only (no Withdraw), bound
+  to your address. MEXC opens futures trading through the API only to accounts that passed its KYC
+  and asked for it. Its futures API can't tell the copy anything about the key, so check every one of
+  these yourself when you make it.
 
 ## The traders and their keys
 
@@ -245,7 +293,6 @@ Write the name in `config.json` exactly as in the first column, and put each tra
 | `trader-gauls` | `BLOFIN_DEMO_TRADER_GAULS_API_KEY`<br>`BLOFIN_DEMO_TRADER_GAULS_API_SECRET`<br>`BLOFIN_DEMO_TRADER_GAULS_API_PASSPHRASE` | `BLOFIN_LIVE_TRADER_GAULS_API_KEY`<br>`BLOFIN_LIVE_TRADER_GAULS_API_SECRET`<br>`BLOFIN_LIVE_TRADER_GAULS_API_PASSPHRASE` |
 | `nurse-neil` | `BLOFIN_DEMO_NURSE_NEIL_API_KEY`<br>`BLOFIN_DEMO_NURSE_NEIL_API_SECRET`<br>`BLOFIN_DEMO_NURSE_NEIL_API_PASSPHRASE` | `BLOFIN_LIVE_NURSE_NEIL_API_KEY`<br>`BLOFIN_LIVE_NURSE_NEIL_API_SECRET`<br>`BLOFIN_LIVE_NURSE_NEIL_API_PASSPHRASE` |
 | `cbs` | `BLOFIN_DEMO_CBS_API_KEY`<br>`BLOFIN_DEMO_CBS_API_SECRET`<br>`BLOFIN_DEMO_CBS_API_PASSPHRASE` | `BLOFIN_LIVE_CBS_API_KEY`<br>`BLOFIN_LIVE_CBS_API_SECRET`<br>`BLOFIN_LIVE_CBS_API_PASSPHRASE` |
-| `paladin` | `BLOFIN_DEMO_PALADIN_API_KEY`<br>`BLOFIN_DEMO_PALADIN_API_SECRET`<br>`BLOFIN_DEMO_PALADIN_API_PASSPHRASE` | `BLOFIN_LIVE_PALADIN_API_KEY`<br>`BLOFIN_LIVE_PALADIN_API_SECRET`<br>`BLOFIN_LIVE_PALADIN_API_PASSPHRASE` |
 | `onepiecexbt` | `BLOFIN_DEMO_ONEPIECEXBT_API_KEY`<br>`BLOFIN_DEMO_ONEPIECEXBT_API_SECRET`<br>`BLOFIN_DEMO_ONEPIECEXBT_API_PASSPHRASE` | `BLOFIN_LIVE_ONEPIECEXBT_API_KEY`<br>`BLOFIN_LIVE_ONEPIECEXBT_API_SECRET`<br>`BLOFIN_LIVE_ONEPIECEXBT_API_PASSPHRASE` |
 | `joelxbt` | `BLOFIN_DEMO_JOELXBT_API_KEY`<br>`BLOFIN_DEMO_JOELXBT_API_SECRET`<br>`BLOFIN_DEMO_JOELXBT_API_PASSPHRASE` | `BLOFIN_LIVE_JOELXBT_API_KEY`<br>`BLOFIN_LIVE_JOELXBT_API_SECRET`<br>`BLOFIN_LIVE_JOELXBT_API_PASSPHRASE` |
 
@@ -607,7 +654,7 @@ problem at once, a misspelt field included.
 | `traders` | Required: the traders you follow, each `{ "name": …, "strategy": …, "riskPercent": … }`. `name` as the engine writes it (`raizel`, `trader-phantom`); `strategy` `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)); and `riskPercent`, the % of his sub-account a full-size trade of his risks at its stop (required, above 0 and at most 30: "Your risk per trade" under [The strategies](#the-strategies)). At most 32, each one the engine follows, each with his own sub-account and key in `.env`, none twice |
 | `enginePublicKey` | Required: the engine's public key (not a secret). `config.example.json` has it; change it only if the engine's owner gives you another |
 | `mode` | `dry` (default: simulated sub-accounts in the process, priced from the exchange's public data; no keys), `demo`, `live` |
-| `exchange` | `blofin` (default) or `bybit` ([Exchanges](#exchanges)) |
+| `exchange` | `blofin` (default), `bybit` or `mexc` ([Exchanges](#exchanges)) |
 | `name` | Your copy's name in the engine's alerts (default: the host name) |
 | `host`, `port` | Default `127.0.0.1` and `8797`. Keep the host on this machine and put HTTPS in front |
 | `publicUrl` | Default `null`: your copy's HTTPS address as the engine reaches it (`https://alice-pc.tail1234.ts.net`). Only `pnpm ready` reads it: it checks it from outside and writes your line with it |
@@ -621,7 +668,7 @@ problem at once, a misspelt field included.
 | `closeJoinSeconds` | Default 30: a close rests at the best price (maker fee) this long, then crosses the spread |
 | `crossCap` | Default 0.003: a limit crossing the spread goes at most 0.3% past the best price (0.0001 to 0.05) |
 | `entryChaseSeconds` | Default 60: an entry at the market price follows the book this long, then is given up. However far it follows, it never risks more than it was sized for: at a worse price than the engine's it buys fewer contracts |
-| `entryChaseMax` | Default 0.002: ...or once the price is 0.2% past the engine's (0.0001 to 0.05) |
+| `entryChaseMax` | Default 0.002: ...or once the price is 0.2% past the engine's (0.0001 to 0.05). On MEXC, how far past his price an entry goes once the engine's paper position filled first |
 | `dryEquity` | Default 1000: each simulated sub-account's balance in dry mode |
 
 `.env` holds only the keys: `<EXCHANGE>_<MODE>_<TRADER>_API_KEY`, `_API_SECRET` and, where the

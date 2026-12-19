@@ -11,7 +11,8 @@
  *
  * The exchanges differ in a few ways, set per fake (`SimRules`):
  * - what an entry's attached stop becomes when it fills: one stop on the whole position
- *   (`position`), or a stop sized to what filled, growing with each fill (`sized`);
+ *   (`position`), a stop sized to what filled, growing with each fill (`sized`), or a stop of the
+ *   order's size only once all of it has filled, none for a part (`whole-fill`, MEXC);
  * - a post-only order that would take: cancelled after it is accepted, or refused;
  * - a client id used before: refused forever, or only while its order is open.
  */
@@ -34,7 +35,8 @@ export interface SimOrder {
   clientId: string | null;
   instId: string;
   side: SimSide;
-  type: 'limit' | 'post_only' | 'market';
+  /** `fok`: fill-or-kill, filled whole at once or cancelled with nothing filled. */
+  type: 'limit' | 'post_only' | 'fok' | 'market';
   price: Dec | null;
   size: Dec;
   filled: Dec;
@@ -112,7 +114,7 @@ export class SimRefused extends Error {
 }
 
 export interface SimRules {
-  attachedStop: 'position' | 'sized';
+  attachedStop: 'position' | 'sized' | 'whole-fill';
   postOnlyCross: 'cancel' | 'refuse';
   clientIds: 'forever' | 'open';
   /** First ids; each fake's ids look like its exchange's. */
@@ -122,7 +124,7 @@ export interface SimRules {
 export interface NewSimOrder {
   instId: string;
   side: SimSide;
-  type: 'limit' | 'post_only' | 'market';
+  type: 'limit' | 'post_only' | 'fok' | 'market';
   price: Dec | null;
   size: Dec;
   reduceOnly: boolean;
@@ -285,6 +287,8 @@ export class SimExchange {
     if (input.type === 'market') this.fill(order, price, false);
     else if (crosses && input.type === 'post_only') this.end(order, 'canceled');
     else if (crosses) this.fill(order, price, false);
+    // Fill-or-kill never rests: what didn't fill at once is cancelled, nothing filled.
+    else if (input.type === 'fok') this.end(order, 'canceled');
     return order;
   }
 
@@ -392,7 +396,7 @@ export class SimExchange {
     } else {
       this.reduce(order.instId, held, size, price);
     }
-    if (!order.reduceOnly && order.sl) this.attachStop(order, size);
+    if (!order.reduceOnly && order.sl && (this.rules.attachedStop !== 'whole-fill' || order.filled.gte(order.size))) this.attachStop(order, size);
   }
 
   /** What an entry's attached stop becomes once it fills. */
@@ -402,6 +406,14 @@ export class SimExchange {
       if (this.liveStops(order.instId).some(row => row.size === null && row.trigger.eq(order.sl!))) return;
       this.stopRows.push({
         id: this.nextId(), clientId: order.slClientId, instId: order.instId, side, trigger: order.sl!, size: null, parentId: order.id,
+        state: 'open', createdAt: this.now(), updatedAt: this.now(),
+      });
+      return;
+    }
+    if (this.rules.attachedStop === 'whole-fill') {
+      // Only once all of it filled: one stop of the order's size.
+      this.stopRows.push({
+        id: this.nextId(), clientId: order.slClientId, instId: order.instId, side, trigger: order.sl!, size: order.size, parentId: order.id,
         state: 'open', createdAt: this.now(), updatedAt: this.now(),
       });
       return;

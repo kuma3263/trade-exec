@@ -20,6 +20,13 @@
  * an entry leaves on its position runs at the market when the price gets there; fills come newest
  * first with ids of their own.
  *
+ * On an exchange whose entries are fill-or-kill (`Exchange.fillOrKillEntries`: MEXC, whose attached
+ * stop protects an order only once all of it has filled), no entry rests, so the steps of a resting
+ * entry (it rests, its stop moves, it cancels, a post-only one that would take, one at the bid) are
+ * replaced by one: a fill-or-kill entry that can't fill is cancelled with nothing filled, and found by
+ * our id. The guard must also refuse a post-only entry there, and the entries that fill are
+ * fill-or-kill (`suiteSteps(true)`).
+ *
  * What it can't prove: a partly filled entry's protection. No exchange lets a test make a partial fill
  * at will, so a client must get it right from its exchange's documentation, and the reconciler puts a
  * stop on any position it finds without one (AGENTS.md, the stop-loss rule, layer 7).
@@ -79,8 +86,18 @@ export const STEPS = {
   cleanUp: 'clean up',
 } as const;
 
-/** Whether `results` are a full pass of the suite: every step run, and every one ok. */
-export const suitePassed = (results: StepResult[]): boolean => Object.values(STEPS).every(name => results.some(result => result.step === name && result.ok));
+/** The step on an exchange whose entries are fill-or-kill, in place of the resting entry's. */
+export const FILL_OR_KILL_STEP = 'a fill-or-kill entry that can\'t fill is cancelled with nothing filled, and found by our id';
+
+/** Every step a full pass runs: on an exchange whose entries are fill-or-kill, no resting entry's. */
+export function suiteSteps(fillOrKill = false): string[] {
+  if (!fillOrKill) return Object.values(STEPS);
+  const resting: string[] = [STEPS.rests, STEPS.stopMoves, STEPS.cancel, STEPS.wouldTake, STEPS.atTheBid];
+  return Object.values(STEPS).flatMap(name => (name === STEPS.rests ? [FILL_OR_KILL_STEP] : resting.includes(name) ? [] : [name]));
+}
+
+/** Whether `results` are a full pass of the suite (`suiteSteps`): every step run, and every one ok. */
+export const suitePassed = (results: StepResult[], fillOrKill = false): boolean => suiteSteps(fillOrKill).every(name => results.some(result => result.step === name && result.ok));
 
 export interface ConformanceOptions {
   /** A USDT perpetual the exchange lists, flat on this sub-account: BTC-USDT by default. */
@@ -117,6 +134,9 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
   const wait = options.wait ?? sleep;
   const results: StepResult[] = [];
   const placed: string[] = [];
+  /** Entries on this exchange are fill-or-kill: none rests. */
+  const fillOrKill = client.fillOrKillEntries === true;
+  const entryType = fillOrKill ? ('fok' as const) : ('limit' as const);
   const startedAt = Date.now();
   let spec: InstrumentInfo | null = null;
 
@@ -168,9 +188,27 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     if (position) {
       const { bid, ask } = await book();
       const long = d(position.contracts).gt(0);
-      await client.placeOrder({ instId, side: long ? 'sell' : 'buy', type: 'limit', price: long ? down(bid.mul('0.99')) : up(ask.mul('1.01')), size: plain(d(position.contracts).abs()), reduceOnly: true, clientOrderId: newId() });
-      const after = await until(held, row => row === null);
-      done.push(after ? `COULD NOT CLOSE ${after.contracts} contracts: close them by hand` : 'closed the position');
+      let refused = '';
+      try {
+        await client.placeOrder({ instId, side: long ? 'sell' : 'buy', type: 'limit', price: long ? down(bid.mul('0.99')) : up(ask.mul('1.01')), size: plain(d(position.contracts).abs()), reduceOnly: true, clientOrderId: newId() });
+      } catch (error) {
+        refused = ` (the close was refused: ${errorText(error)})`;
+      }
+      const after = refused ? await held() : await until(held, row => row === null);
+      if (after) {
+        // Not closed: it keeps a stop-loss, put on now 3% away if it has none.
+        let kept = 'its stop-loss stays on';
+        if (!(await client.stops(instId)).length) {
+          const stop = long ? down(bid.mul('0.97')) : up(ask.mul('1.03'));
+          try {
+            await client.placeStop({ instId, side: long ? 'sell' : 'buy', trigger: stop, clientOrderId: newId() });
+            kept = `it had no stop-loss: one put on at ${stop}`;
+          } catch (error) {
+            kept = `IT HAS NO STOP-LOSS, and one could not be put on (${errorText(error)})`;
+          }
+        }
+        done.push(`COULD NOT CLOSE ${after.contracts} contracts${refused}: close them by hand; ${kept}`);
+      } else done.push('closed the position');
     }
     if (!(await held())) for (const row of await client.stops(instId)) if ((await client.cancelStop(instId, row.stopId)) === 'cancelled') done.push(`cancelled stop ${row.stopId}`);
     return done;
@@ -196,7 +234,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     const { last, bid, ask } = await book();
     expect(last.gt(0), 'no last price');
     expect(bid.lte(ask), `the bid ${bid} is above the ask ${ask}`);
-    return `${instId}: ${spec!.contractValue} a contract, lots of ${spec!.lotSize}, at least ${spec!.minSize}, tick ${spec!.tickSize}, up to ${spec!.maxLeverage}x; last ${plain(last)}`;
+    return `${instId}: ${spec!.contractValue} a contract, lots of ${spec!.lotSize}, at least ${spec!.minSize}${spec!.minNotional ? ` and ${spec!.minNotional} USDT` : ''}, tick ${spec!.tickSize}, up to ${spec!.maxLeverage}x; last ${plain(last)}`;
   }))) return results;
 
   if (!(await step(STEPS.key, async () => {
@@ -212,7 +250,15 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     return `a ${key.subAccount === false ? 'MAIN ACCOUNT' : key.subAccount ? 'sub-account' : 'possibly main account'} key, bound to ${key.ipCount ?? 'an unknown number of'} IP address${key.ipCount === 1 ? '' : 'es'}; ${modes.detail}; available ${balance.available} USDT; leverage set to ${Math.min(5, spec!.maxLeverage)}x`;
   }))) return results;
 
-  const size = spec!.minSize;
+  // The smallest order, or more where the exchange also takes no order worth under a minimum value
+  // (MEXC: 5 USDT, which refused 1 contract of BTC, 4.46 USDT, on the first live run): worked out at 70%
+  // of the bid, under the lowest price any order of the suite opens at.
+  let size = spec!.minSize;
+  if (spec!.minNotional && d(spec!.minNotional).gt(0)) {
+    const { bid } = await book();
+    const byValue = ceilTo(d(spec!.minNotional).div(d(spec!.contractValue).mul(bid.mul('0.7'))), d(spec!.lotSize));
+    if (byValue.gt(d(spec!.minSize))) size = plain(byValue);
+  }
 
   // A refused key must stop the client: the service then says so once and sends nothing more with it
   // until a restart (a key refused for its IP was said on every pass before 2026-12-11).
@@ -247,13 +293,15 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     const { bid } = await book();
     const sent = client.requests;
     for (const order of [
-      { instId, side: 'buy' as Side, type: 'limit' as const, price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: newId() },
+      { instId, side: 'buy' as Side, type: entryType as 'limit', price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: newId() },
       { instId, side: 'buy' as Side, type: 'market' as 'limit', price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: newId(), stop: down(bid.mul('0.7')) },
+      // Where the stop protects only a whole fill, an entry that could fill in part is refused too.
+      ...(fillOrKill ? [{ instId, side: 'buy' as Side, type: 'post_only' as const, price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: newId(), stop: down(bid.mul('0.7')) }] : []),
     ]) {
       try {
         await client.placeOrder(order);
         placed.push(order.clientOrderId);
-        throw new StepFailed(`a ${order.type} order${order.stop ? '' : ' with no stop'} was accepted`);
+        throw new StepFailed(`a ${order.type} ${order.type === 'post_only' ? 'entry' : 'order'}${order.stop ? '' : ' with no stop'} was accepted`);
       } catch (error) {
         if (!(error instanceof UnprotectedOrderError)) throw error;
       }
@@ -266,7 +314,24 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
 
   let restingId: string | null = null;
   let restingOrder: string | null = null;
-  await step(STEPS.rests, async () => {
+  if (fillOrKill) {
+    // Nothing rests on this exchange: a fill-or-kill entry far under the price is cancelled at once.
+    await step(FILL_OR_KILL_STEP, async () => {
+      const { bid } = await book();
+      const price = down(bid.mul('0.8'));
+      const stop = down(bid.mul('0.76'));
+      restingId = newId();
+      placed.push(restingId);
+      const { orderId } = await client.placeOrder({ instId, side: 'buy', type: 'fok', price, size, reduceOnly: false, clientOrderId: restingId, stop });
+      const found = await until(() => client.findOrder(instId, restingId!), row => row !== null && row.state !== 'open');
+      expect(found, 'findOrder() did not find it by its clientOrderId');
+      expect(found!.orderId === orderId, `found as order ${found!.orderId}, placed as ${orderId}`);
+      expect(found!.state === 'canceled' && d(found!.filled).isZero(), `found ${found!.state}, filled ${found!.filled}: a fill-or-kill limit that can't fill must be cancelled with nothing filled`);
+      expect(!(await held()), 'it filled');
+      expect(!(await client.openOrders(instId)).some(row => row.clientOrderId === restingId), 'it rests in openOrders()');
+      return `buy ${size} at ${price}, 20% under the price, stop ${stop}: cancelled by the exchange with nothing filled, and found by our id`;
+    });
+  } else await step(STEPS.rests, async () => {
     const { bid } = await book();
     const price = down(bid.mul('0.8'));
     const stop = down(bid.mul('0.76'));
@@ -284,7 +349,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     return `buy ${size} at ${price}, stop ${stop}: listed, and found by id`;
   });
 
-  await step(STEPS.stopMoves, async () => {
+  if (!fillOrKill) await step(STEPS.stopMoves, async () => {
     expect(restingOrder, 'no resting entry');
     const { bid } = await book();
     const stop = down(bid.mul('0.75'));
@@ -306,7 +371,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     expect(restingId, 'no resting entry');
     const { bid } = await book();
     try {
-      await client.placeOrder({ instId, side: 'buy', type: 'post_only', price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: restingId!, stop: down(bid.mul('0.76')) });
+      await client.placeOrder({ instId, side: 'buy', type: fillOrKill ? 'fok' : 'post_only', price: down(bid.mul('0.8')), size, reduceOnly: false, clientOrderId: restingId!, stop: down(bid.mul('0.76')) });
     } catch (error) {
       if (error instanceof DuplicateClientId) return 'DuplicateClientId';
       throw new StepFailed(`refused, but as ${errorText(error)}, not DuplicateClientId`);
@@ -314,7 +379,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     throw new StepFailed('the same id was placed twice: an order lost on the way would be placed again');
   });
 
-  await step(STEPS.cancel, async () => {
+  if (!fillOrKill) await step(STEPS.cancel, async () => {
     expect(restingOrder, 'no resting entry');
     const first = await client.cancelOrder(instId, restingOrder!);
     expect(first === 'cancelled', `the first cancel said ${first}`);
@@ -337,7 +402,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
   // BloFin cancels a post-only order that would take liquidity (`cancel_by_post_only_depth`). The
   // service then works the entry at the book (`placeLimit` in converge.ts, since 2026-12-11), but only
   // when the first look at the order finds it cancelled with nothing filled (`crossedOnArrival`).
-  await step(STEPS.wouldTake, async () => {
+  if (!fillOrKill) await step(STEPS.wouldTake, async () => {
     const { bid, ask } = await book();
     const price = up(ask.mul('1.002'));
     const id = newId();
@@ -361,7 +426,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
   // Every post-only order is priced from the ticker's bid and ask. BloFin's ticker lagged its book
   // about one read in ten, and an order priced off it crossed and was cancelled; its client reads the
   // book. A cross can still happen when the book moves between the read and the order: three tries.
-  await step(STEPS.atTheBid, async () => {
+  if (!fillOrKill) await step(STEPS.atTheBid, async () => {
     const crossed: string[] = [];
     for (let attempt = 0; attempt < 3; attempt++) {
       const { bid } = await book();
@@ -391,7 +456,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     const price = up(ask.mul('1.002'));
     stopAt = down(last.mul('0.97'));
     placed.push(entryId);
-    ({ orderId: entryOrder } = await client.placeOrder({ instId, side: 'buy', type: 'limit', price, size, reduceOnly: false, clientOrderId: entryId, stop: stopAt }));
+    ({ orderId: entryOrder } = await client.placeOrder({ instId, side: 'buy', type: entryType, price, size, reduceOnly: false, clientOrderId: entryId, stop: stopAt }));
     const position = await until(held, row => row !== null && d(row.contracts).gte(d(size)));
     expect(position && d(position.contracts).eq(d(size)), `holds ${position?.contracts ?? 'nothing'} after ${settleMs / 1000} s, not ${size}`);
     const stops = await until(() => client.stops(instId), rows => rows.some(row => row.trigger !== null && d(row.trigger).eq(d(stopAt!))));
@@ -407,7 +472,8 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
       const placedStop = await client.placeStop({ instId, side: 'sell', trigger, clientOrderId: newId() });
       const both = await until(() => client.stops(instId), rows => rows.some(row => row.trigger !== null && d(row.trigger).eq(d(trigger))));
       expect(both.some(row => row.trigger !== null && d(row.trigger).eq(d(trigger))), `stops() shows ${both.map(row => row.trigger).join(', ')}, not the new ${trigger}`);
-      for (const old of before) {
+      // An exchange that keeps one stop on a position (MEXC) moves it to the new price: that one stays.
+      for (const old of before.filter(row => row.stopId !== placedStop.stopId)) {
         const first = await client.cancelStop(instId, old.stopId);
         expect(first === 'cancelled', `cancelling the old stop said ${first}`);
         const again = await client.cancelStop(instId, old.stopId);
@@ -415,7 +481,8 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
       }
       const after = await until(() => client.stops(instId), rows => rows.length === 1);
       expect(after.length === 1 && after[0].trigger !== null && d(after[0].trigger).eq(d(trigger)), `left: ${after.map(row => row.trigger).join(', ')}`);
-      return `stop ${trigger} on (${placedStop.stopId ?? 'no id given'}), ${before.length} old one${before.length === 1 ? '' : 's'} off`;
+      const off = before.filter(row => row.stopId !== placedStop.stopId).length;
+      return `stop ${trigger} on (${placedStop.stopId ?? 'no id given'}), ${off ? `${off} old one${off === 1 ? '' : 's'} off` : 'moved there in place'}`;
     });
 
     await step(STEPS.takeProfit, async () => {
@@ -448,6 +515,9 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
     });
 
     await step(STEPS.stopGoes, async () => {
+      // Never a stop off a position still held: on MEXC's first live run (2026-12-17) the close before
+      // this step failed, and this step took the stop off the 2 contracts it left.
+      expect(!(await held()), 'the position is still held, so its stop-loss stays on');
       const left = await until(() => client.stops(instId), rows => rows.length === 0);
       if (!left.length) return 'the exchange cancelled it with the position';
       for (const row of left) await client.cancelStop(instId, row.stopId);
@@ -468,7 +538,7 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
       let stop = down(bid.minus(gap));
       const id = newId();
       placed.push(id);
-      const { orderId: entry } = await client.placeOrder({ instId, side: 'buy', type: 'limit', price: up(ask.mul('1.002')), size, reduceOnly: false, clientOrderId: id, stop });
+      const { orderId: entry } = await client.placeOrder({ instId, side: 'buy', type: entryType, price: up(ask.mul('1.002')), size, reduceOnly: false, clientOrderId: id, stop });
       const opened = await until(held, row => row !== null);
       const entryFilled = async () => (await client.fills(startedAt - 600_000)).some(row => row.orderId === entry);
       expect(opened || (await entryFilled()), `the entry did not fill in ${settleMs / 1000} s`);
@@ -481,13 +551,14 @@ export async function runConformance(client: Exchange, options: ConformanceOptio
         const closer = down((now.last.lt(now.bid) ? now.last : now.bid).minus(tick().mul(2)));
         if (!d(closer).gt(d(stop))) continue;
         const before = await client.stops(instId);
+        let kept: string | null = null;
         try {
-          await client.placeStop({ instId, side: 'sell', trigger: closer, clientOrderId: newId() });
+          kept = (await client.placeStop({ instId, side: 'sell', trigger: closer, clientOrderId: newId() })).stopId;
         } catch (error) {
           if (isRefusal(error)) continue; // the price went under it meanwhile: the stop on now should run
           throw error;
         }
-        for (const old of before) await client.cancelStop(instId, old.stopId);
+        for (const old of before) if (old.stopId !== kept) await client.cancelStop(instId, old.stopId);
         stop = closer;
         moved += 1;
       }

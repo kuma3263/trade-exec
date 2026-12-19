@@ -9,15 +9,20 @@ import { connectAccount, exchangeNamed, keysFor } from './exchange/registry';
 import type { Exchange, ExchangeFactory } from './exchange/types';
 import { blofin } from './exchanges/blofin';
 import { FakeBlofin } from './exchanges/blofin/fake';
+import { mexc } from './exchanges/mexc';
+import { FakeMexc } from './exchanges/mexc/fake';
 
 /** The simulated sub-accounts' stand-in key: it never leaves the process. */
 export const DRY_KEYS = { KEY: 'dry', SECRET: 'dry', PASSPHRASE: 'dry' };
+
+/** A simulated sub-account: BloFin's simulator, or MEXC's for a copy on MEXC (its entries are fill-or-kill). */
+export type DryFake = FakeBlofin | FakeMexc;
 
 export interface Built {
   factory: ExchangeFactory;
   accounts: Map<string, Account>;
   /** Dry mode: each trader's simulated sub-account, and the chosen exchange's public data that prices them. */
-  fakes: Map<string, FakeBlofin>;
+  fakes: Map<string, DryFake>;
   prices: Exchange | null;
 }
 
@@ -29,12 +34,27 @@ export interface Built {
 export async function buildAccounts(settings: Settings, env: NodeJS.ProcessEnv = process.env): Promise<Built> {
   const factory = exchangeNamed(settings.exchange);
   const accounts = new Map<string, Account>();
-  const fakes = new Map<string, FakeBlofin>();
+  const fakes = new Map<string, DryFake>();
   if (settings.mode === 'dry') {
     const prices = connectAccount(factory, 'live', null).quiet;
     const specs = await prices.instruments();
     let instruments: Instruments | null = null;
     for (const { name: trader, strategy, riskPercent } of settings.traders) {
+      if (factory.name === mexc.name) {
+        // MEXC's simulator, so dry mode shows its fill-or-kill entries; one-way, as `pnpm setup-accounts` leaves it.
+        const fake = new FakeMexc({ key: DRY_KEYS.KEY, secret: DRY_KEYS.SECRET });
+        fake.sim.specs.clear();
+        for (const row of specs) if (row.live) fake.sim.list(row.instId, row);
+        fake.sim.wallet = d(settings.dryEquity);
+        fake.positionMode = 2;
+        fake.sim.oneWay = true;
+        fake.quote = async instId => (await prices.ticker(instId)).last;
+        fakes.set(trader, fake);
+        const { client, quiet } = connectAccount(mexc, 'live', DRY_KEYS, { fetcher: fake.fetch, unlimited: true });
+        instruments ??= new Instruments(() => client.instruments());
+        accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments, riskPercent));
+        continue;
+      }
       const fake = new FakeBlofin();
       fake.specs.clear();
       for (const row of specs) if (row.live) fake.list(row.instId, row.contractValue, row.lotSize, row.minSize, row.tickSize, row.maxLeverage);

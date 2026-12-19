@@ -32,7 +32,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { ExecContext } from './account';
-import { buildAccounts, DRY_KEYS } from './build';
+import { buildAccounts, DRY_KEYS, type DryFake } from './build';
 import { existsSync, writeFileSync } from 'node:fs';
 import { configFromEnv, DEFAULT_CONFIG, loadConfig, readConfig, riskText, traderNames, type Settings } from './config';
 import { STRATEGIES } from './contract';
@@ -43,6 +43,7 @@ import { connectAccount, exchangeNamed, keysFor } from './exchange/registry';
 import type { Exchange, Venue } from './exchange/types';
 import { blofin } from './exchanges/blofin';
 import { FakeBlofin } from './exchanges/blofin/fake';
+import { FakeMexc } from './exchanges/mexc/fake';
 import { keyLines, renderKeys } from './keys';
 import { log } from './log';
 import { awaitSource, familyLabel, onThisMachine, pinIpFamily, pinSource } from './net';
@@ -164,11 +165,13 @@ async function serveCommand(flags: string[]): Promise<void> {
 }
 
 /** Dry mode: each simulated instrument in play moves to the exchange's public price, which fills and stops orders. */
-async function refreshDryPrices(fakes: Map<string, FakeBlofin>, prices: Exchange): Promise<void> {
+async function refreshDryPrices(fakes: Map<string, DryFake>, prices: Exchange): Promise<void> {
   const instIds = new Set<string>();
   for (const fake of fakes.values()) {
     for (const instId of fake.held.keys()) instIds.add(instId);
-    for (const order of fake.orders) if (order.state === 'live' || order.state === 'partially_filled') instIds.add(order.instId);
+    // Nothing rests on MEXC (its entries are fill-or-kill): every coin the copy has priced may be waiting for its price.
+    if (fake instanceof FakeMexc) for (const instId of fake.sim.prices.keys()) instIds.add(instId);
+    else for (const order of fake.orders) if (order.state === 'live' || order.state === 'partially_filled') instIds.add(order.instId);
   }
   for (const instId of instIds) {
     try {
@@ -342,7 +345,7 @@ async function conformanceCommand(flags: string[]): Promise<void> {
   try {
     const stranger = connectAccount(factory, settings.mode, madeUpKeys(factory.keyParts)).client;
     const results = await runConformance(client, { instId, stranger, report: reportStep });
-    if (!suitePassed(results)) {
+    if (!suitePassed(results, client.fillOrKillEntries === true)) {
       const failed = results.filter(result => !result.ok).length;
       console.log(`\n${failed} step${failed === 1 ? '' : 's'} failed, or the suite stopped before the end: this client is not ready to trade on ${factory.label}`);
       process.exitCode = 1;
@@ -359,7 +362,7 @@ async function conformanceCommand(flags: string[]): Promise<void> {
     console.log(`\nall ${results.length} steps passed: recorded in ${PROOFS_FILE} (suite ${proof.suite}).`);
     console.log(factory.trusted
       ? `${factory.label}'s client needs no pass to run; this one is recorded all the same.`
-      : `The service may now run on ${factory.label} on this machine, until the client's code changes. Run it on demo beside the engine for some days before live.`);
+      : `The service may now run on ${factory.label} on this machine, until the client's code changes. ${factory.hasDemo ? 'Run it on demo beside the engine for some days before live.' : `${factory.label} has no demo: start it on live with a small balance and a low riskPercent, and watch its first trades.`}`);
   } finally {
     const marked = await markSuiteFills(store, client, trader, instId, began);
     if (marked) console.log(`(${marked})`);

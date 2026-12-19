@@ -6,6 +6,11 @@
  * price. The one exception is what a stop-loss does when it triggers: it runs at the market, because
  * a stop that rests as a limit can be jumped and leave the position open with no stop at all.
  *
+ * Where an exchange protects an order with its attached stop only once all of it has filled (MEXC,
+ * `Exchange.fillOrKillEntries`), an order that can open a position must be fill-or-kill: it fills
+ * whole at once or not at all, so no part of it is ever held without its stop. Any other entry is
+ * refused there, and fill-or-kill is refused on every other exchange.
+ *
  * Enforced at four places, so no code path and no exchange client can skip them:
  * 1. `guarded()` wraps every client the service uses (`registry.ts` hands out nothing else): it checks
  *    each order before the client sees it;
@@ -50,16 +55,32 @@ export const positive = (value: string | null | undefined): Dec | null => {
 /** The order types that may be sent: limits only. */
 const LIMIT_TYPES = new Set(['limit', 'post_only']);
 
-/** Throws unless the order is a limit order with a price. */
-export function assertLimit(order: { type: string; price?: string | null }): void {
-  if (!LIMIT_TYPES.has(order.type)) throw new UnprotectedOrderError(`every order is a limit order: a ${order.type} order is never sent`);
+/**
+ * On an exchange whose attached stop-loss protects an order only once all of it has filled
+ * (`Exchange.fillOrKillEntries`), a fill-or-kill limit is the one order that may open a position: it
+ * fills whole at once or not at all, so no part of it is ever held without its stop.
+ */
+export interface GuardOptions {
+  fillOrKill?: boolean;
+}
+
+/** Throws unless the order is a limit order with a price (fill-or-kill too, where the exchange takes it). */
+export function assertLimit(order: { type: string; price?: string | null }, options: GuardOptions = {}): void {
+  if (!LIMIT_TYPES.has(order.type) && !(options.fillOrKill && order.type === 'fok')) throw new UnprotectedOrderError(`every order is a limit order: a ${order.type} order is never sent`);
   if (!positive(order.price)) throw new UnprotectedOrderError('a limit order needs its price');
 }
 
-/** Throws unless the order is a limit, and only reduces or carries a stop on the right side of its price. */
-export function assertProtected(order: GuardedOrder): void {
-  assertLimit(order);
+/**
+ * Throws unless the order is a limit, and only reduces or carries a stop on the right side of its
+ * price; with `fillOrKill`, unless an order that can open a position is fill-or-kill.
+ */
+export function assertProtected(order: GuardedOrder, options: GuardOptions = {}): void {
+  assertLimit(order, options);
+  if (order.type === 'fok' && order.reduceOnly === true) throw new UnprotectedOrderError('fill-or-kill is for entries only: a close is a limit or a post-only limit');
   if (order.reduceOnly === true) return;
+  if (options.fillOrKill && order.type !== 'fok') {
+    throw new UnprotectedOrderError(`on this exchange an entry's stop-loss protects it only once the whole order has filled, so an order that can open a position is fill-or-kill: a ${order.type} entry could fill in part and hold that part with no stop`);
+  }
   const stop = positive(order.stop);
   if (!stop) throw new UnprotectedOrderError('an order that can open a position must carry a stop-loss');
   const reference = positive(order.price)!;
@@ -87,6 +108,7 @@ export function guarded(inner: Exchange): Exchange {
     get venue() { return inner.venue; },
     get keyRejected() { return inner.keyRejected; },
     get requests() { return inner.requests; },
+    get fillOrKillEntries() { return inner.fillOrKillEntries === true; },
     instruments: () => inner.instruments(),
     ticker: instId => inner.ticker(instId),
     keyInfo: () => inner.keyInfo(),
@@ -100,7 +122,7 @@ export function guarded(inner: Exchange): Exchange {
     stops: instId => inner.stops(instId),
     fills: since => inner.fills(since),
     placeOrder: async (order: NewOrder) => {
-      assertProtected({ side: order.side, type: order.type, reduceOnly: order.reduceOnly, price: order.price, stop: order.stop });
+      assertProtected({ side: order.side, type: order.type, reduceOnly: order.reduceOnly, price: order.price, stop: order.stop }, { fillOrKill: inner.fillOrKillEntries === true });
       return inner.placeOrder(order);
     },
     placeStop: async args => {

@@ -80,34 +80,49 @@ never ask anyone for a key.
 
 ### Never an order without a stop-loss (the owner's hard rule, 2026-12-09)
 No order that can open or add to a position is sent to an exchange without its stop-loss attached
-to the order itself. Held in layers; keep every one, for every exchange:
+to the order itself. Where an exchange protects an order with its attached stop only once all of it
+has filled (MEXC; `Exchange.fillOrKillEntries`), a part filled would be held with no stop, so there
+every order that can open a position is **fill-or-kill**: it fills whole at once, its stop on the
+position from that fill, or is cancelled with nothing filled. Nothing rests there; the service sends
+one each pass the book is at the price (`working.ts`, `Work.fillOrKill`). It was chosen when MEXC was
+built at the owner's ask (2026-12-17) because it loosens neither rule: the stop is still attached, and
+fill-or-kill is a limit. Held in layers; keep every one, for every exchange:
 1. `guarded()` (`src/exchange/guard.ts`) wraps every client the service uses: `connectAccount` in
    `registry.ts` is the only way the service gets one. It runs `assertProtected` on each order (a
    limit with a price; unless reduce-only, a positive stop on the losing side of the price, within
-   50% of it) and `assertStopKept` on each stop, before the exchange's client is called.
+   50% of it; on a `fillOrKillEntries` exchange, fill-or-kill unless reduce-only, and fill-or-kill
+   refused everywhere else) and `assertStopKept` on each stop, before the exchange's client is called.
 2. Each client checks the typed order again before anything is signed (`assertProtected`).
 3. Each client checks the exact body it is about to send: BloFin's `assertBodyProtected` (every row
    not reduce-only carries `slTriggerPrice` and `slOrderPrice: "-1"`, a market stop); Bybit's
    `assertBodyBybit` (a `Limit` not reduce-only carries `stopLoss` with `slOrderType: Market` and
    `tpslMode: Partial`; a conditional order only as a reduce-only, close-on-trigger market stop on
-   the losing side; an amend only moves `stopLoss`, never to "0"); the unregistered Bitget's and
+   the losing side; an amend only moves `stopLoss`, never to "0"); MEXC's `assertBodyMexc` (an order
+   not reduce-only is fill-or-kill, type 4, side 1 or 3, isolated, with `stopLossPrice` on the losing
+   side and `lossTrend` 1; a reduce-only one is side 2 or 4 and never fill-or-kill; a position's stop a
+   market stop-loss on the whole position; a stop moved never to 0); the unregistered Bitget's and
    KuCoin's `assertBodyBitget` / `assertBodyKucoin`; the template's `assertBody`.
 4. Each client's allow-list (`ALLOWED`) has no batch order, no algo order, no close-position (a
    market order), no transfer and no withdrawal, so nothing reaches the exchange around 1 to 3.
    A position's own stop is the exchange's stop-loss order, body-checked to be nothing else:
-   BloFin's TP/SL order, Bybit's conditional reduce-only market order on its ordinary order endpoint.
+   BloFin's TP/SL order, Bybit's conditional reduce-only market order on its ordinary order endpoint,
+   MEXC's stop order on the position (`stoporder/place`, moved with `stoporder/change_plan_price`).
 5. An entry worked at the market carries the stop on every order it places, each re-pricing
-   included (`working.ts`).
+   included (`working.ts`); on MEXC each fill-or-kill attempt carries it.
 6. A stop is moved by placing the new one first and cancelling the old one only once the new is
    live. `moveEntryStop` refuses to remove a stop. A close being worked leaves the stop on until the
-   position is flat.
+   position is flat. MEXC keeps one stop order on a position and refuses a second (5005), so its
+   `placeStop` moves that one to the new price in place and returns its id, which the caller then
+   keeps (`ensureStop` cancels only the others): the position is never without a stop.
 7. The reconciler: a position with no live stop gets its stop at once; one with no stop that the
    engine doesn't know is closed with a limit across the spread.
 8. A snapshot's entry or position always carries its stop (the contract requires it), and a
    resting entry's stop follows the paper's (`moveStop` in `executor.ts`, through `moveEntryStop`).
 9. The exchange suite (`src/exchange/conformance.ts`, `pnpm conformance`) proves on the exchange
    itself that an entry's attached stop protects the position once it fills, and that it runs when
-   the price reaches it. The service refuses any exchange but BloFin until it has passed on that
+   the price reaches it (on a `fillOrKillEntries` exchange, with fill-or-kill entries, and that one
+   that can't fill comes back cancelled with nothing filled). It never takes a stop off a position it
+   still holds, and its clean-up puts a stop on any position it can't close. The service refuses any exchange but BloFin until it has passed on that
    machine (below, "Only BloFin's client is trusted").
 
 Never loosen any of these to make a trade, an exchange or a test go through. A change to them needs
@@ -115,8 +130,9 @@ the owner's yes.
 
 ### Every order is a limit (the owner's rule, 2026-12-09)
 No market order is ever sent, even when the limit is at the market price. `assertLimit` (in
-`assertProtected` and each client's body check) refuses any type but `limit` and `post_only` and
-any order without a price. What a market order would have done is a limit that is worked
+`assertProtected` and each client's body check) refuses any type but `limit` and `post_only` (and
+`fok`, fill-or-kill, for entries on a `fillOrKillEntries` exchange: MEXC) and any order without a
+price. What a market order would have done is a limit that is worked
 (`src/working.ts`, state in the coin's `work`, a step each reconcile pass):
 - **An entry at the market** (a new paper position): a post-only limit at the near side
   of the book (buy at the bid, sell at the ask), moved with the book each pass until it fills. Never
@@ -194,7 +210,8 @@ exchange from the documents. So:
 - Any other exchange is refused by `pnpm start` in demo and live (`refuseUnproven` in `proofs.ts`: a
   ConfigError, exit 78), and listed as a problem by `pnpm check` after the keys are read, until this
   machine holds a pass of the **exchange suite** on that exchange: every step of `STEPS` ok
-  (`suitePassed`), recorded by `pnpm conformance` in `~/.local/state/trade-exec/proofs.json` with
+  (`suitePassed`; on a `fillOrKillEntries` exchange the 15 of `suiteSteps(true)`, the resting entry's
+  five steps replaced by `FILL_OR_KILL_STEP`), recorded by `pnpm conformance` in `~/.local/state/trade-exec/proofs.json` with
   `SUITE_VERSION` and the client's fingerprint (`clientFingerprint`: sha256 of
   `src/exchanges/<name>/*.ts` but `fake.ts`). A changed client or a higher `SUITE_VERSION` needs a
   new pass. Dry mode is not refused (nothing is sent); it warns. `setup-accounts`, `status`, `verify`
@@ -307,8 +324,9 @@ carry the strategy per account; the answer has no top-level `strategy` any more.
 ### Real money needs two switches
 `"mode": "live"` in `config.json` **and** `--live` on the command line (`pnpm start -- --live`). Either
 alone refuses to start (exit 78). `dry` (the default) trades a simulated BloFin per trader in the
-process (`exchanges/blofin/fake.ts`), priced from the chosen exchange's public data; `demo` uses the
-exchange's demo environment (BloFin: `BLOFIN_URLS.demo`; Bybit: `BYBIT_URLS.demo`).
+process (`exchanges/blofin/fake.ts`; on MEXC its own simulator, `exchanges/mexc/fake.ts`, so its
+fill-or-kill entries show), priced from the chosen exchange's public data; `demo` uses the
+exchange's demo environment (BloFin: `BLOFIN_URLS.demo`; Bybit: `BYBIT_URLS.demo`; MEXC has none).
 
 ### No database
 A copy keeps only what neither the exchange nor the engine knows, in one JSON file
@@ -440,24 +458,29 @@ Checked against the rules below (step 1 of "Adding an exchange") from each excha
 2026-12-10/11, at the owner's ask for "the top 5 exchanges" so whoever runs a copy has a choice.
 BloFin's client has traded on BloFin's demo beside the engine since 2026-12-10, and passed the 19-step
 suite (`SUITE_VERSION` 2) there on 2026-12-17, after two fixes its first run found ("Only BloFin's
-client is trusted"). No other client has passed it on its exchange yet (step 7): Bybit's, Bitget's and
+client is trusted"). MEXC's was written on 2026-12-17 at the owner's ask ("build this so it works for
+people who are allowed to use mexc"), from its futures API docs read that day, and passed its 15-step
+suite on live the same night on the owner's machine (ryukxbt's account), on the third run: the first
+two found the 5 USDT minimum and the one-way close sides (the MEXC row below). Bybit's, Bitget's and
 KuCoin's have run only against their fakes.
 
 | Exchange | State | Why |
 | --- | --- | --- |
 | BloFin (`blofin`) | Registered | The first; on BloFin's demo beside the engine since 2026-12-10, the exchange suite (19 steps) passed there 2026-12-17 |
 | Bybit (`bybit`) | Registered; a copy runs on it only after the exchange suite passes on its machine | V5, linear USDT perpetuals, Unified account on the global site only. To prove on its demo: the `PartialStopLoss` an entry leaves (one per piece or one that grows), whether amending a partly filled entry's stop is refused (110059), post-only and reduce-only refusals, `query-api` on a demo key |
+| MEXC (`mexc`) | Registered; a copy runs on it only after the exchange suite passes on its machine, on live (no futures demo: real fees, the owner's yes for his own) | Contract API v1, USDT perpetuals. Its attached stop starts only after a full fill, so entries are fill-or-kill (`fillOrKillEntries`). One stop order per position (5005), moved in place. Stop orders carry no client id; fills carry no externalOid; ids longer than a JavaScript number (`parseLongIds`, `Num`). Its futures API needs KYC and an application; its terms exclude Canada and the US. Says nothing of a key (account, IPs, expiry): `keyInfo` only proves the key is accepted. **Proven on live, 2026-12-17** (the suite's three runs): no order worth under 5 USDT (7008; `MIN_ORDER_USDT`, the instrument's `minNotional`, `smallestAt`: 1 contract of BTC was 4.46 USDT); in one-way mode a close is side 1 or 3 with `reduceOnly: true`, and sides 2 and 4 are refused (2001 "Order direction error": the second run's close failed and left a position, which its stop step then unprotected, so that step now checks the position is gone and the clean-up puts a stop on one it can't close); a fill-or-kill entry under the price is cancelled with nothing filled and found by its externalOid; a used externalOid refused; the attached stop on the position from the fill, moved in place; a reduce-only take-profit rests and cancels; the stop runs at the market; fills listed newest first with their ids; a reduce-only order with no position refused (2009); a made-up key refused (402). Live for ryukxbt on the owner's machine since 2026-12-18 05:01 UTC: unit `trade-exec-mexc` (`~/.config/trade-exec/mexc-live.json`, IPv4, port 8798), `home-mexc` in localLambdas' `EXEC_TARGETS`; no trade copied yet |
 | Bitget (`bitget`) | Written, **not registered** | Classic v2 "mix". Its help pages say a limit's preset stop starts only once the order has filled completely: a part filled would be unprotected, against the first rule. Registered only after a demo test with a partly filled entry shows otherwise, and the owner's yes. Also: a `clientOid` is unique only while the order is open; UTA sub-accounts can't use v2 |
 | KuCoin (`kucoin`) | Written, **not registered** | Unified Trading Account v2. No hard rule fails on its docs, but it has no demo: the first conformance run is on live (real fees), which needs the owner's yes; the API is VIP1 and above only. To prove: whether a reduce-only take-profit is refused while a stop covers the whole position (116219), what a partly filled entry's stop becomes, whether the amend keeps our `clientOid` |
 | OKX | Not written | A whole-position stop only through `/api/v5/trade/order-algo`, an algo endpoint: the owner chose to skip OKX rather than allow it (2026-12-11) |
-| Binance, Gate, MEXC, BingX, Phemex, Hyperliquid, KuCoin classic | Not written | Binance: no stop attached to a futures order. Gate, BingX, KuCoin classic: an entry's stop can't be moved. MEXC: the attached stop only after a full fill, no client id on a position stop. Phemex: an add can't carry a stop, sub-account keys are the master's. Hyperliquid: no stop on a part filled, keys can't be limited to one sub-account, no IP binding |
+| Binance, Gate, BingX, Phemex, Hyperliquid, KuCoin classic | Not written | Binance: no stop attached to a futures order. Gate, BingX, KuCoin classic: an entry's stop can't be moved. Phemex: an add can't carry a stop, sub-account keys are the master's. Hyperliquid: no stop on a part filled, keys can't be limited to one sub-account, no IP binding |
 
 No exchange that keeps the rules serves the United States, Ontario or UK retail derivatives; most
-exclude all of Canada (BloFin's terms of 2026-07-03 included).
+exclude all of Canada (BloFin's terms of 2026-07-03 included, and MEXC's).
 
-The fakes of Bybit, Bitget and KuCoin are built on `src/exchanges/sim.ts` (`SimExchange`): balances,
-fees, limits that fill as `setPrice` moves through them, attached stops (one per position or one
-sized to each fill), position stops, client ids kept for ever or only while open. Use it for the
+The fakes of Bybit, MEXC, Bitget and KuCoin are built on `src/exchanges/sim.ts` (`SimExchange`):
+balances, fees, limits that fill as `setPrice` moves through them, fill-or-kill orders, attached stops
+(one per position, one sized to each fill, or one only once the whole order filled: `whole-fill`),
+position stops, client ids kept for ever or only while open. Use it for the
 next exchange's fake.
 
 ## Adding an exchange
@@ -469,7 +492,9 @@ line in the registry. Work in this order, and stop to ask the owner where it say
 have all of these; if one is missing, stop and tell the owner, never work around it:
 - USDT-margined linear perpetuals; one-way (net) position mode and isolated margin, settable by API.
 - **A stop-loss attached to a limit order** (and to a post-only one), run at the market when it
-  triggers, that protects whatever part of the order fills. No attached stop, no exchange.
+  triggers, that protects whatever part of the order fills. No attached stop, no exchange. Where it
+  protects only an order filled whole, the exchange may still be used with fill-or-kill entries
+  carrying the stop (`fillOrKillEntries`, as MEXC's client), if its fill-or-kill orders take one.
 - Amending a resting order's attached stop-loss (`moveEntryStop`); a stop-loss on a whole position
   (`placeStop`); reduce-only limits; post-only limits; cancelling each.
 - **The order book's best bid and ask, read now** (`ticker`'s `bid` and `ask`): every post-only
@@ -567,20 +592,21 @@ doesn't list is refused per entry (an error event), not by the client.
 | `src/converge.ts` | A trader's sub-account moved toward his paper book, coin by coin |
 | `src/executor.ts` | The orders behind each change: entries, stops, take-profits, closes |
 | `src/sizing.ts` | A copy's own size for an entry from the trader's `riskPercent` and his R: the fees and slippage it allows (`COSTS`; the tests' `NO_COSTS`), `riskSize` |
-| `src/working.ts` | Limits at the market price: an entry or a close worked at the book until done |
+| `src/working.ts` | Limits at the market price: an entry or a close worked at the book until done; on a `fillOrKillEntries` exchange, entries as fill-or-kill limits sent when the book is at the price (`fillOrKillPrice`) |
 | `src/reconcile.ts` | The pass after converge: protection, the limits being worked, strangers, clean-up, fills and positions to the feed |
 | `src/store.ts` | The state file, its lock and claim, and the event feed in memory |
 | `src/exchange/types.ts` | `Exchange`, its neutral types and the promises every client keeps; `ExchangeFactory` |
 | `src/exchange/registry.ts` | `EXCHANGES`, `connectAccount` (every client guarded), key variable names |
 | `src/exchange/guard.ts` | The stop-loss rule and the limit-only rule; `guarded()` |
 | `src/exchange/errors.ts`, `gate.ts`, `instruments.ts` | The error kinds; request spacing; contract sizes and price steps |
-| `src/exchange/conformance.ts` | The exchange suite: 19 steps of a client on the exchange itself (`STEPS`, `SUITE_VERSION`, `suitePassed`; `pnpm conformance`); a moved entry stop must keep our client id. With `fills: false`, only the steps where nothing can fill, then the clean-up (`pnpm verify`); `markSuiteFills`, its fills marked as already reported in the state file |
+| `src/exchange/conformance.ts` | The exchange suite: 19 steps of a client on the exchange itself, 15 where entries are fill-or-kill (`STEPS`, `suiteSteps`, `FILL_OR_KILL_STEP`, `SUITE_VERSION`, `suitePassed`; `pnpm conformance`); a moved entry stop must keep our client id. With `fills: false`, only the steps where nothing can fill, then the clean-up (`pnpm verify`); `markSuiteFills`, its fills marked as already reported in the state file |
 | `src/exchanges/blofin/` | BloFin: the signed client (`client.ts`: allow-list, body check, codes), the factory (`index.ts`), the simulator for tests and dry mode (`fake.ts`) |
 | `src/exchanges/bybit/` | Bybit V5: the signed client (`client.ts`: `ALLOWED`, `assertBodyBybit`, codes, the IP's 10-minute ban after a 403), the factory, the fake (`fake.ts`, on `sim.ts`) |
+| `src/exchanges/mexc/` | MEXC's futures API: the signed client (`client.ts`: `ALLOWED`, `assertBodyMexc`, codes, fill-or-kill entries, the one position stop moved in place, long ids), the factory (live only), the fake (`fake.ts`, on `sim.ts`) |
 | `src/exchanges/bitget/`, `src/exchanges/kucoin/` | Bitget Classic v2 and KuCoin UTA: client, factory and fake each, written and tested, **not registered** ("The exchanges") |
-| `src/exchanges/sim.ts` | `SimExchange`: the simulated exchange the newer fakes are built on |
+| `src/exchanges/sim.ts` | `SimExchange`: the simulated exchange the newer fakes are built on (fill-or-kill, and `whole-fill` attached stops for MEXC) |
 | `src/exchanges/template/` | The skeleton of a new exchange's client and factory (not registered) |
-| `src/__tests__/` | `startup` (settings and the sub-account check), `net` (the address-family pin, on loopback), `strategy` (books, followed), `exchange` (conformance, guard, errors), `exchange-bybit`, `exchange-bitget`, `exchange-kucoin` (each client against its fake), `stopRule`, `flow`, `server`, `store`, `gate`, `verify` (the key test against the fake), `proofs` (the records and the gate), `ready` (each check, the line, and the real probe against a running copy) |
+| `src/__tests__/` | `startup` (settings and the sub-account check), `net` (the address-family pin, on loopback), `strategy` (books, followed), `exchange` (conformance, guard, errors), `exchange-bybit`, `exchange-mexc`, `exchange-bitget`, `exchange-kucoin` (each client against its fake; MEXC's also the service following a trade with fill-or-kill entries), `stopRule`, `flow`, `server`, `store`, `gate`, `verify` (the key test against the fake), `proofs` (the records and the gate), `ready` (each check, the line, and the real probe against a running copy) |
 | `systemd/trade-exec.service`, `docs/Caddyfile.example` | The user unit (exit 78 not restarted); HTTPS in front of a copy |
 | `docs/agent-setup.md` | The steps an AI agent follows to set up a person's copy, ending with the line they send the engine's owner |
 | `.claude/settings.json` | Claude Code may not read or edit `.env` (a deny rule) |

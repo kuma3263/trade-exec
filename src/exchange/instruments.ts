@@ -15,6 +15,8 @@ export interface Spec {
   minSize: Dec;
   tickSize: Dec;
   maxLeverage: number;
+  /** The smallest order's value in USDT at its price, where the exchange has one (MEXC: 5). */
+  minNotional?: Dec;
 }
 
 const REFRESH_MS = 6 * 3_600_000;
@@ -45,6 +47,7 @@ export class Instruments {
           if (!row.live) continue;
           next.set(row.instId, {
             instId: row.instId, contractValue: d(row.contractValue), lotSize: d(row.lotSize), minSize: d(row.minSize), tickSize: d(row.tickSize), maxLeverage: row.maxLeverage,
+            ...(row.minNotional ? { minNotional: d(row.minNotional) } : {}),
           });
         }
         if (next.size) {
@@ -66,6 +69,17 @@ export function contractsFor(spec: Spec, coin: Dec): Dec {
 }
 
 export const coinOf = (spec: Spec, contracts: Dec): Dec => contracts.mul(spec.contractValue);
+
+/**
+ * The smallest order that opens a position at a price: the exchange's minimum in contracts, or more
+ * where it also has a minimum value (MEXC refuses an order worth under 5 USDT, error 7008: on
+ * 2026-12-17 its smallest BTC order, 1 contract of 0.0001 BTC, was 4.46 USDT).
+ */
+export function smallestAt(spec: Spec, price: Dec): Dec {
+  if (!spec.minNotional?.gt(0) || !price.gt(0)) return spec.minSize;
+  const byValue = ceilTo(spec.minNotional.div(spec.contractValue.mul(price)), spec.lotSize);
+  return byValue.gt(spec.minSize) ? byValue : spec.minSize;
+}
 
 /** A price on the tick: `down`, `up` or the nearest. */
 export function priceOn(spec: Spec, price: Dec, way: 'down' | 'up' | 'nearest' = 'nearest'): string {

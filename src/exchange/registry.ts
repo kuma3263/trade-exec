@@ -10,12 +10,14 @@
 
 import { blofin } from '../exchanges/blofin';
 import { bybit } from '../exchanges/bybit';
+import { mexc } from '../exchanges/mexc';
 import { guarded } from './guard';
 import type { ConnectOptions, Exchange, ExchangeFactory, Venue } from './types';
 
 export const EXCHANGES: Record<string, ExchangeFactory> = {
   blofin,
   bybit,
+  mexc,
 };
 
 export function exchangeNamed(name: string): ExchangeFactory {

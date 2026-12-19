@@ -8,7 +8,9 @@
  * - **A new position** (P, no W, the exchange flat): entered at the market (a worked limit) when it opened
  *   less than `maxEntryAgeSeconds` ago and the snapshot is fresh; otherwise not entered late.
  *   Each engine key is acted on once (`seen`), so a given-up or refused entry is never sent again.
- * - **A resting entry** (E, no W): a limit at his price with its stop, until it expires, and the
+ * - **A resting entry** (E, no W): a limit at his price with its stop, until it expires (on an exchange
+ *   whose entries are fill-or-kill, nothing rests: a fill-or-kill limit at his price each pass the book
+ *   is there, `working.ts`), and the
  *   take-profit the paper position will have (E's `tp`), which the reconciler puts on as soon as the
  *   limit fills here, whole or part, sized to what is held: a copy's limit can fill before the paper
  *   book's (16 minutes before it on ryukxbt's demo copy on 2026-12-14), and is not left with its stop
@@ -165,6 +167,13 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
         // difference was closed here as a part he never took (3 of ryukxbt's 7 demo trades, 13–14 Dec),
         // and every later part of his was off by it.
         want = { ...want, positionKey: paper.key, refSize: paper.entered, entered: paper.entered, updatedAt: now };
+        // On an exchange whose entries are fill-or-kill, nothing of ours rested at his price: once the
+        // paper book filled it, the entry goes at the book, at most `entryChaseMax` past his price, for
+        // `entryChaseSeconds`, as an entry the exchange cancelled on arrival does (`placeLimit`).
+        if (want.work?.kind === 'ENTRY' && want.work.fillOrKill === 'rest') {
+          want = { ...want, work: { ...want.work, fillOrKill: 'chase', since: now, giveUpAt: now + ctx.limits.entryChaseMs } };
+          say('info', 'SNAPSHOT', `${instId}: the paper book filled his limit at ${want.work!.anchor}; entering at the book with fill-or-kill limits, at most ${ctx.limits.entryChaseMax.mul(100).toString()}% past it, for ${Math.round(ctx.limits.entryChaseMs / 1000)} s`, { instId, key: paper.key });
+        }
         await store.setDesired(trader, want);
       } else {
         await clearEarlier();

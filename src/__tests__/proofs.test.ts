@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SUITE_VERSION } from '../exchange/conformance';
 import { blofin } from '../exchanges/blofin';
 import { bybit } from '../exchanges/bybit';
+import { mexc } from '../exchanges/mexc';
 import { ConfigError, EX_CONFIG } from '../env';
 import { clientFingerprint, keyTestsFor, provenProblem, readProofs, recordKeyTests, recordSuite, refuseUnproven } from '../proofs';
 
@@ -18,6 +19,9 @@ describe('what this machine has proven', () => {
     expect(provenProblem(bybit, 'dry', file)).toBeNull();
     expect(provenProblem(bybit, 'demo', file)).toMatch(/Bybit's client has only been run against a fake of Bybit.*pnpm conformance -- --trader <one of your traders> --yes/);
     expect(provenProblem(bybit, 'live', file)).toMatch(/before the service trades on Bybit, demo or live/);
+    // An exchange with no demo is told to run it on live, with --live and real money.
+    expect(provenProblem(mexc, 'live', file)).toMatch(/MEXC has no demo, so the suite runs on live: .*pnpm conformance -- --trader <one of your traders> --yes --live .*REAL MONEY/);
+    expect(provenProblem(mexc, 'live', file)).not.toMatch(/"mode": "demo"/);
 
     recordSuite(pass, file, 'abc');
     expect(provenProblem(bybit, 'demo', file, 'abc')).toBeNull();

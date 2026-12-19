@@ -7,6 +7,16 @@
  *   until the contracts are held. It is given up after `entryChaseSeconds` (60), or once the
  *   book has moved `entryChaseMax` (0.2%) against the engine's price: an entry never crosses
  *   the spread, as the paper book's post-only entries don't.
+ * - **On an exchange whose entries are fill-or-kill** (`Exchange.fillOrKillEntries`: MEXC, whose
+ *   attached stop protects an order only once all of it has filled), nothing rests: each pass, a
+ *   fill-or-kill limit for the contracts still missing, with its stop attached, is sent only when the
+ *   book's far side is at its price (the ask for a buy). It fills whole at once or not at all, so no part
+ *   is held without its stop. `rest` (the paper book's resting entry) is at his price and never past
+ *   it, until the paper book fills or drops it; `chase` (at the market, or once the paper book filled
+ *   his limit) at the touch (the ask for a buy), sized at that price, while it is at most
+ *   `entryChaseMax` past the engine's, until `entryChaseSeconds` (60) are up. A size the touch doesn't
+ *   hold is killed and tried again next pass. It takes liquidity, so it pays the taker fee; checked
+ *   once a pass (10 s), a price that only touches his for a moment can be missed.
  * - **A close at the market** (`EXIT`): a reduce-only limit down to the contracts to keep. It joins
  *   the book (the maker fee) for `closeJoinSeconds` (30), then crosses the spread with a
  *   limit at most `crossCap` (0.3%) past the best price, so it fills now and never worse. A
@@ -19,7 +29,7 @@
 
 import type { Account, ExecContext } from './account';
 import { DuplicateClientId, isRefusal } from './exchange/errors';
-import { priceOn, type Spec } from './exchange/instruments';
+import { priceOn, smallestAt, type Spec } from './exchange/instruments';
 import type { Exchange, NewOrder, OrderInfo } from './exchange/types';
 import { d, Dec, floorTo, plain, ZERO } from './decimal';
 import type { DesiredRow, Work } from './store';
@@ -46,6 +56,15 @@ export function priceAtMarket(spec: Spec, side: 'buy' | 'sell', ticker: { last: 
 }
 
 const open = (order: OrderInfo) => d(order.size).minus(d(order.filled));
+
+/**
+ * The most a fill-or-kill entry may fill at (`Work.fillOrKill`): `rest` at `from` itself (his price),
+ * `chase` up to `max` past it; on the tick, never past it.
+ */
+export function fillOrKillPrice(spec: Spec, long: boolean, from: Dec, mode: 'rest' | 'chase', max: Dec): string {
+  const limit = mode === 'rest' ? from : long ? from.mul(d(1).plus(max)) : from.mul(d(1).minus(max));
+  return priceOn(spec, limit, long ? 'down' : 'up');
+}
 
 /** With no position left: every exit order and stop on the coin goes. */
 export async function cleanUp(client: Exchange, instId: string, orders: Orders): Promise<void> {
@@ -131,16 +150,78 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
   const long = want.direction === 'LONG';
   const side = long ? 'buy' : 'sell';
   const missing = d(work.size).minus(heldSize);
-  const finish = async (state: Step['state'], detail: string): Promise<Step> => {
+  const finish = async (state: Step['state'], detail: string, heldNow: Dec = heldSize): Promise<Step> => {
     await cancelCurrent();
     // What did not fill is not held: the contracts this coin stands for are fewer by that much.
-    const short = Dec.max(ZERO, d(work.size).minus(heldSize));
+    const short = Dec.max(ZERO, d(work.size).minus(heldNow));
     const full = want.full ? plain(Dec.max(ZERO, d(want.full).minus(short))) : want.full;
-    if (held) await save(null, { entryId: null, full });
+    if (heldNow.gt(0)) await save(null, { entryId: null, full });
     else await ctx.store.clearDesired(account.trader, instId);
     return { state, detail };
   };
   if (missing.lt(spec.minSize)) return finish('done', `filled: ${plain(heldSize)} contracts held`);
+  if (work.fillOrKill) {
+    const mode = work.fillOrKill;
+    const from = d(work.anchor ?? ticker.last);
+    // The most it may fill at: his price resting, or `entryChaseMax` past the engine's chasing.
+    const cap = fillOrKillPrice(spec, long, from, mode, ctx.limits.entryChaseMax);
+    // What a buy can be filled at now is the ask, a sell the bid.
+    const far = d((long ? ticker.ask : ticker.bid) ?? ticker.last);
+    // Resting: at his price, which fills at the book's better prices too. Chasing: at the touch, so it
+    // pays no more than the book asks and is sized at that price; never past the cap.
+    const touch = priceOn(spec, far, 'nearest');
+    const limitPrice = mode === 'rest' || (long ? d(touch).gt(d(cap)) : d(touch).lt(d(cap))) ? cap : touch;
+    const partly = held ? `; ${plain(heldSize)} of ${work.size} contracts filled` : '';
+    // The exchange's smallest order at this price (MEXC: none worth under 5 USDT).
+    const smallest = smallestAt(spec, d(limitPrice));
+    if (missing.lt(smallest)) {
+      if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; the ${plain(missing)} left are under the exchange's smallest order at ${limitPrice}`);
+      return finish('gave-up', `${plain(missing)} contracts at ${limitPrice} are under the exchange's smallest order (${plain(smallest)})`);
+    }
+    if (work.giveUpAt !== null && now >= work.giveUpAt) {
+      return finish('gave-up', `the entry did not fill as a fill-or-kill limit at up to ${limitPrice} within ${Math.round((work.giveUpAt - work.since) / 1000)} s${partly}`);
+    }
+    if (long ? far.lte(d(want.stop)) : far.gte(d(want.stop))) {
+      if (mode === 'chase') return finish('gave-up', `the price ${plain(far)} is past the stop ${want.stop}${partly}`);
+      return { state: 'working', detail: `waiting: the price ${plain(far)} is past his stop ${want.stop}` };
+    }
+    if (long ? far.gt(d(cap)) : far.lt(d(cap))) {
+      return { state: 'working', detail: `waiting for the ${long ? 'ask' : 'bid'}, ${plain(far)}, to reach ${cap}${mode === 'rest' ? ' (his price)' : ''}: a fill-or-kill limit goes then` };
+    }
+    // Never more risk than it was sized for: sized at the worst price it can fill at.
+    let size = missing;
+    let capped = '';
+    if (work.capRisk && work.anchor) {
+      const stop = d(want.stop);
+      const budget = d(work.size).mul(d(work.anchor).minus(stop).abs());
+      const used = held ? heldSize.mul(d(held.entryPrice ?? limitPrice).minus(stop).abs()) : ZERO;
+      const fits = floorTo(Dec.max(ZERO, budget.minus(used)).div(d(limitPrice).minus(stop).abs()), spec.lotSize);
+      if (fits.lt(missing)) {
+        size = fits;
+        capped = `; ${plain(fits)} of the ${plain(missing)} contracts, as more at ${limitPrice} would risk past the risk it was sized for`;
+      }
+      if (size.lt(smallest)) {
+        if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; more at ${limitPrice} would risk past the risk it was sized for`);
+        return { state: 'working', detail: `waiting: even the smallest entry at ${limitPrice} would risk past the risk it was sized for` };
+      }
+    }
+    const id = nextId();
+    // Saved before it is sent: what it did is read from the position, never from its answer alone.
+    await save({ ...work, clientOrderId: id, n: work.n + 1 }, { entryId: id });
+    const sent = await place(
+      { instId, side, type: 'fok', price: limitPrice, size: plain(size), reduceOnly: false, clientOrderId: id, stop: want.stop },
+      `a fill-or-kill entry: ${side} ${plain(size)} contracts at up to ${limitPrice}, stop ${want.stop} attached${capped}`
+    );
+    if (!sent) return { state: 'working', detail: 'the exchange refused the fill-or-kill limit; tried again next pass' };
+    // Filled whole or not at all, at once: the position says which.
+    const after = (await client.positions(instId))[0];
+    const heldAfter = after ? d(after.contracts).abs() : ZERO;
+    if (d(work.size).minus(heldAfter).lt(smallest) || (heldAfter.gt(heldSize) && size.lt(missing))) {
+      return finish('done', `filled with a fill-or-kill limit at up to ${limitPrice}: ${plain(heldAfter)} contracts held${capped}`, heldAfter);
+    }
+    if (heldAfter.gt(heldSize)) return { state: 'working', detail: `${plain(heldAfter)} of ${work.size} contracts held; the rest next pass` };
+    return { state: 'working', detail: `the fill-or-kill limit at up to ${limitPrice} did not fill (the book had less at that price); tried again next pass${capped}` };
+  }
   const price = priceAtMarket(spec, side, ticker, 'join', ctx.limits.crossCap);
   const anchor = d(work.anchor ?? price);
   const against = (long ? d(price).minus(anchor) : anchor.minus(d(price))).div(anchor);
@@ -166,7 +247,7 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
       size = fits;
       capped = `; ${plain(fits)} of the ${plain(missing)} contracts, as more at ${price} would risk past ${limit}`;
     }
-    if (size.lt(spec.minSize)) {
+    if (size.lt(smallestAt(spec, d(price)))) {
       if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; more at ${price} would risk past ${limit}`);
       await cancelCurrent();
       if (current) await save({ ...work, clientOrderId: null }, { entryId: null });
