@@ -34,7 +34,8 @@ If the person wants to set up or run their own copy (rather than change the code
 **`docs/agent-setup.md`** step by step: what to ask them first, dry mode, the service, an HTTPS
 address (Tailscale Funnel when they have no domain), `pnpm ready`, and the `name=https://…` line it
 prints for them to send the engine's owner. The rules below still apply in full, above all the first: never open `.env`, and
-never ask anyone for a key.
+never ask anyone for a key. When they move on to demo keys, the copy needs `"mode": "demo"` and a
+restart, and its `/health` must then say so ("Which mode goes with which keys", below).
 
 ## Rules
 
@@ -328,6 +329,39 @@ process (`exchanges/blofin/fake.ts`; on MEXC its own simulator, `exchanges/mexc/
 fill-or-kill entries show), priced from the chosen exchange's public data; `demo` uses the
 exchange's demo environment (BloFin: `BLOFIN_URLS.demo`; Bybit: `BYBIT_URLS.demo`; MEXC has none).
 
+### Which mode goes with which keys (2026-12-21)
+`mode` decides three things at once: the host the client talks to (`BLOFIN_URLS.live` or `.demo`, and
+the same for Bybit), the `.env` lines it reads (`<PREFIX>_DEMO_…` or `<PREFIX>_LIVE_…`, `keyVarNames`),
+and whether anything leaves the process at all (in dry mode nothing does, and no key is read). So:
+- **No keys yet: `dry`.**
+- **Keys made in the exchange's demo mode: `demo`, always.** A demo key exists only on the exchange's
+  demo host. Under `"mode": "live"` the copy reads the `LIVE` lines and talks to the real exchange,
+  which doesn't know a demo key, so `pnpm check` and the start refuse it. A key made for a demo
+  account is never a reason for `live`, even though the account is the person's own.
+- **Keys made in the person's live sub-accounts: `live`, and `--live` as well**, only after days on
+  demo and the person's own yes (`docs/agent-setup.md` step 7).
+
+`mode` is `dry` when `config.json` leaves it out (`config.ts`). Filling in demo keys changes nothing
+until `"mode": "demo"` is set and the copy restarted, so a copy can look set up for demo and still be
+simulating every trade. The `ian` copy was found that way on 2026-12-21. To see which mode a copy runs,
+read the `mode` in its `/health` answer (unsigned) or the first line of `pnpm check`. After changing
+the mode, restart and check `/health` again.
+
+### Dry mode's prices (2026-12-21)
+Dry mode runs one simulator per trader in the process (`FakeBlofin`, or `FakeMexc` on MEXC), priced
+from the exchange's public data (`Built.prices`). Before each pass, `refreshDryPrices` (`build.ts`)
+moves every coin that is in play (held, or with an order resting on it) to the public price, in
+every simulator. That move fills resting limits and runs stops. A BloFin simulator forgets the price
+of every other coin, so its next read of that coin loads the exchange's price afresh
+(`FakeBlofin.quote`). MEXC's simulator moves every coin it has priced, since its fill-or-kill entries
+wait in the copy, not on the book.
+
+Why: until 2026-12-21 a BloFin simulator kept a coin's last price for as long as the copy ran once
+nothing was held or resting on it. The `ian` copy's BTC price stayed at 46,331 for nine hours after
+its short closed. ryukxbt's next short (stop 46,198.5, with BTC at 45,820) was then refused as
+"already past the stop", while every other copy took it. Keep it this way: a dry copy must see the
+prices a demo or live copy would, or its refusals mean nothing. `dryPrices.test.ts` covers it.
+
 ### No database
 A copy keeps only what neither the exchange nor the engine knows, in one JSON file
 (the config's `stateFile`, default `~/.local/state/trade-exec/<exchange>-<mode>.json`, mode 600;
@@ -581,7 +615,7 @@ doesn't list is refused per entry (an error event), not by the client.
 | `src/env.ts` | `.env` (the exchange keys only), `leftoverVariables`, `ConfigError` and `EX_CONFIG` |
 | `src/net.ts` | `pinIpFamily`: every connection over the config's address family only; `pinSource`: from its `sourceAddress` only, and `awaitSource`, the start's wait for that address |
 | `config.example.json`, `.env.example` | Every setting with its default; every followed trader's key lines, empty |
-| `src/build.ts` | One account per trader: his key from `.env` (or a simulated sub-account in dry mode) |
+| `src/build.ts` | One account per trader: his key from `.env` (or a simulated sub-account in dry mode); `refreshDryPrices`, dry mode's prices before each pass |
 | `src/preflight.ts` | The check before the start: every trader's sub-account, its key and modes; the request budget; the last follow list |
 | `src/proofs.ts` | What this machine has proven (`proofs.json`): each exchange client's suite pass and each trader's last key test; the gate for any exchange but BloFin (`provenProblem`, `refuseUnproven`) |
 | `src/ready.ts` | `pnpm ready`: every check before a copy's line goes to the engine's owner, then the line; `Probe` (the commands, DNS and HTTP it uses) |

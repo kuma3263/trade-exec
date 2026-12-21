@@ -656,7 +656,7 @@ problem at once, a misspelt field included.
 | --- | --- |
 | `traders` | Required: the traders you follow, each `{ "name": …, "strategy": …, "riskPercent": … }`. `name` as the engine writes it (`raizel`, `trader-phantom`); `strategy` `one-r-and-out` or `copy-him` ([The strategies](#the-strategies)); and `riskPercent`, the % of his sub-account a full-size trade of his risks at its stop (required, above 0 and at most 30: "Your risk per trade" under [The strategies](#the-strategies)). At most 32, each one the engine follows, each with his own sub-account and key in `.env`, none twice |
 | `enginePublicKey` | Required: the engine's public key (not a secret). `config.example.json` has it; change it only if the engine's owner gives you another |
-| `mode` | `dry` (default: simulated sub-accounts in the process, priced from the exchange's public data; no keys), `demo`, `live` |
+| `mode` | `dry` (default: simulated sub-accounts in the process, priced from the exchange's public data; no keys, and any keys in `.env` are ignored), `demo` (keys made in the exchange's demo mode: they work only there, so never with `live`), `live` (keys from your live sub-accounts, and `--live` too). Your copy's `/health` says which one it runs |
 | `exchange` | `blofin` (default), `bybit` or `mexc` ([Exchanges](#exchanges)) |
 | `name` | Your copy's name in the engine's alerts (default: the host name) |
 | `host`, `port` | Default `127.0.0.1` and `8797`. Keep the host on this machine and put HTTPS in front |

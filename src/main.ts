@@ -32,7 +32,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { ExecContext } from './account';
-import { buildAccounts, DRY_KEYS, type DryFake } from './build';
+import { buildAccounts, DRY_KEYS, refreshDryPrices } from './build';
 import { existsSync, writeFileSync } from 'node:fs';
 import { configFromEnv, DEFAULT_CONFIG, loadConfig, readConfig, riskText, traderNames, type Settings } from './config';
 import { STRATEGIES } from './contract';
@@ -40,10 +40,9 @@ import { d } from './decimal';
 import { ConfigError, EX_CONFIG, loadEnvFile, REPO_ROOT } from './env';
 import { markSuiteFills, runConformance, suitePassed, type StepResult } from './exchange/conformance';
 import { connectAccount, exchangeNamed, keysFor } from './exchange/registry';
-import type { Exchange, Venue } from './exchange/types';
+import type { Venue } from './exchange/types';
 import { blofin } from './exchanges/blofin';
 import { FakeBlofin } from './exchanges/blofin/fake';
-import { FakeMexc } from './exchanges/mexc/fake';
 import { keyLines, renderKeys } from './keys';
 import { log } from './log';
 import { awaitSource, familyLabel, onThisMachine, pinIpFamily, pinSource } from './net';
@@ -162,25 +161,6 @@ async function serveCommand(flags: string[]): Promise<void> {
   log.info('trade-exec stopped');
   store.unlock();
   process.exit();
-}
-
-/** Dry mode: each simulated instrument in play moves to the exchange's public price, which fills and stops orders. */
-async function refreshDryPrices(fakes: Map<string, DryFake>, prices: Exchange): Promise<void> {
-  const instIds = new Set<string>();
-  for (const fake of fakes.values()) {
-    for (const instId of fake.held.keys()) instIds.add(instId);
-    // Nothing rests on MEXC (its entries are fill-or-kill): every coin the copy has priced may be waiting for its price.
-    if (fake instanceof FakeMexc) for (const instId of fake.sim.prices.keys()) instIds.add(instId);
-    else for (const order of fake.orders) if (order.state === 'live' || order.state === 'partially_filled') instIds.add(order.instId);
-  }
-  for (const instId of instIds) {
-    try {
-      const { last } = await prices.ticker(instId);
-      for (const fake of fakes.values()) if (fake.specs.has(instId)) fake.setPrice(instId, last);
-    } catch (error) {
-      log.warn('no public price', { instId, error: toErrorMessage(error) });
-    }
-  }
 }
 
 /** `pnpm check`: what `start` checks, in words, without starting. */

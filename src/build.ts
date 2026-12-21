@@ -11,6 +11,8 @@ import { blofin } from './exchanges/blofin';
 import { FakeBlofin } from './exchanges/blofin/fake';
 import { mexc } from './exchanges/mexc';
 import { FakeMexc } from './exchanges/mexc/fake';
+import { log } from './log';
+import { toErrorMessage } from './util';
 
 /** The simulated sub-accounts' stand-in key: it never leaves the process. */
 export const DRY_KEYS = { KEY: 'dry', SECRET: 'dry', PASSPHRASE: 'dry' };
@@ -85,4 +87,36 @@ export async function buildAccounts(settings: Settings, env: NodeJS.ProcessEnv =
     accounts.set(trader, newAccount(trader, strategy, client, quiet, instruments, riskPercent));
   }
   return { factory, accounts, fakes, prices: null };
+}
+
+/**
+ * Dry mode, before each pass: every simulated coin in play (held, or with an order resting on it) moves to the
+ * exchange's public price, which fills resting limits and runs stops. A BloFin simulator forgets the price of every
+ * other coin, so the next read of it loads the exchange's price afresh (`FakeBlofin.quote`).
+ *
+ * Until 2026-12-21 it kept that price until the copy restarted: once a trade closed, the coin's price stopped moving.
+ * The `ian` copy's BTC stayed at 46,331 for nine hours after its short closed, so ryukxbt's next short (stop
+ * 46,198.5, BTC then at 45,820) was refused as "already past the stop" while every other copy took it.
+ * MEXC's simulator moves every coin it has priced: its fill-or-kill entries wait in the copy, not on its book.
+ */
+export async function refreshDryPrices(fakes: Map<string, DryFake>, prices: Pick<Exchange, 'ticker'>): Promise<void> {
+  const instIds = new Set<string>();
+  for (const fake of fakes.values()) {
+    for (const instId of fake.held.keys()) instIds.add(instId);
+    // Nothing rests on MEXC (its entries are fill-or-kill): every coin the copy has priced may be waiting for its price.
+    if (fake instanceof FakeMexc) for (const instId of fake.sim.prices.keys()) instIds.add(instId);
+    else for (const order of fake.orders) if (order.state === 'live' || order.state === 'partially_filled') instIds.add(order.instId);
+  }
+  // A coin moved below is moved in every simulator that lists it, so only a coin in play in none of them is forgotten.
+  for (const fake of fakes.values()) {
+    if (fake instanceof FakeBlofin) for (const instId of [...fake.prices.keys()]) if (!instIds.has(instId)) fake.prices.delete(instId);
+  }
+  for (const instId of instIds) {
+    try {
+      const { last } = await prices.ticker(instId);
+      for (const fake of fakes.values()) if (fake.specs.has(instId)) fake.setPrice(instId, last);
+    } catch (error) {
+      log.warn('no public price', { instId, error: toErrorMessage(error) });
+    }
+  }
 }

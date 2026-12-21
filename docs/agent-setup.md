@@ -237,7 +237,10 @@ Only when the person asks, one step at a time:
    trader's lines, empty), then let them type each key on its trader's lines, from that trader's own
    sub-account. Run `pnpm keys -- --demo` again: every line `set`.
    After that: `"mode": "demo"`, `pnpm check`, `pnpm setup-accounts -- --yes` (ask first),
-   `pnpm check` again.
+   `pnpm check` again, then `systemctl --user restart trade-exec`. Check that the copy's `/health`
+   now answers `"mode":"demo"`: until `config.json` says `demo` and the service restarts, the copy
+   stays dry and simulates every trade, whatever keys `.env` holds. Demo keys always go with `demo`,
+   never `live` (AGENTS.md, "Which mode goes with which keys").
 
    **On any exchange but BloFin** (Bybit), `pnpm check` lists one more problem, whatever the keys
    say: the exchange's client must first pass the exchange suite on that exchange's demo, on this
