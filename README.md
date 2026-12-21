@@ -640,7 +640,10 @@ until they close.
 
 To stop new trades at any time, stop the service (`systemctl --user stop trade-exec`): what is open
 keeps its stop-loss (and a take-profit resting) on the exchange, and nothing new is entered. The
-engine's owner can also halt your copy's new entries (`POST /v1/halt`, signed).
+engine's owner can also halt your copy's new entries (`POST /v1/halt`, signed), from your copy's
+own Discord channel with `/bot-off` (and `/bot-on` to resume): the engine halts it again after a
+restart of either side until it is switched back on, and your open positions keep following the
+paper book.
 
 ## Settings
 

@@ -41,8 +41,6 @@ import { advance, derivedId, fillOrKillPrice, priceAtMarket, type Orders, type S
 export const POST_ONLY_LOOKS = 5;
 export const POST_ONLY_LOOK_MS = 500;
 
-export { derivedId, type Orders } from './working';
-
 const openSide = (direction: Direction) => (direction === 'LONG' ? 'buy' : 'sell');
 const longOf = (signedContracts: string) => Number(signedContracts) > 0;
 

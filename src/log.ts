@@ -39,6 +39,3 @@ export const log = {
     if (!log.quiet) write('error', message, fields);
   },
 };
-
-/** The last six characters of an id, for a log line. */
-export const mask = (id: string | null | undefined): string => (id ? `…${id.slice(-6)}` : '-');
