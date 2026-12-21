@@ -162,8 +162,9 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
   if (missing.lt(spec.minSize)) return finish('done', `filled: ${plain(heldSize)} contracts held`);
   if (work.fillOrKill) {
     const mode = work.fillOrKill;
-    const from = d(work.anchor ?? ticker.last);
-    // The most it may fill at: his price resting, or `entryChaseMax` past the engine's chasing.
+    const from = d((mode === 'chase' ? work.chaseFrom : undefined) ?? work.anchor ?? ticker.last);
+    // The most it may fill at: his price resting, or `entryChaseMax` past the engine's chasing (the
+    // paper book's own fill, `chaseFrom`, when it entered past his price).
     const cap = fillOrKillPrice(spec, long, from, mode, ctx.limits.entryChaseMax);
     // What a buy can be filled at now is the ask, a sell the bid.
     const far = d((long ? ticker.ask : ticker.bid) ?? ticker.last);

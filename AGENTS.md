@@ -85,7 +85,12 @@ to the order itself. Where an exchange protects an order with its attached stop 
 has filled (MEXC; `Exchange.fillOrKillEntries`), a part filled would be held with no stop, so there
 every order that can open a position is **fill-or-kill**: it fills whole at once, its stop on the
 position from that fill, or is cancelled with nothing filled. Nothing rests there; the service sends
-one each pass the book is at the price (`working.ts`, `Work.fillOrKill`). It was chosen when MEXC was
+one each pass the book is at the price (`working.ts`, `Work.fillOrKill`). His resting entry waits at
+his price (`rest`); once the paper book fills it, the entry goes at the book for `entryChaseSeconds`,
+at most `entryChaseMax` past what the paper book paid (`chase`): his price, or its own fill when that
+is worse (`chaseFrom`, set in `converge.ts`, 2026-12-21: the plan sent at the decision rested
+ryukxbt's BTC long at his 45,056.2, the engine entered at the market at 45,182.2 at its next bar's
+open, and a chase capped at 45,146.3 was given up), its risk still sized from his price. It was chosen when MEXC was
 built at the owner's ask (2026-12-17) because it loosens neither rule: the stop is still attached, and
 fill-or-kill is a limit. Held in layers; keep every one, for every exchange:
 1. `guarded()` (`src/exchange/guard.ts`) wraps every client the service uses: `connectAccount` in

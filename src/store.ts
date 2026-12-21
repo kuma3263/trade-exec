@@ -77,9 +77,17 @@ export interface Work {
    * ENTRY on an exchange whose entries are fill-or-kill (`Exchange.fillOrKillEntries`): nothing rests;
    * each pass a fill-or-kill limit for the contracts still missing is sent when the book is at its
    * price. `rest`: the paper book's resting entry, at his price and never past it, until the paper book
-   * fills or drops it. `chase`: at the market, at most `entryChaseMax` past `anchor`, until `giveUpAt`.
+   * fills or drops it. `chase`: at the market, at most `entryChaseMax` past `chaseFrom` (else `anchor`),
+   * until `giveUpAt`.
    */
   fillOrKill?: 'rest' | 'chase';
+  /**
+   * `chase` only: the price the chase is measured from when it isn't `anchor`. Set when the paper
+   * book fills a `rest` entry at a worse price than his (its entry rule took the market at its next
+   * bar's open, where the plan sent at the decision rested a limit at his price): the paper's own fill.
+   * The risk stays sized from `anchor`, so a worse price buys fewer contracts. Absent before 2026-12-21.
+   */
+  chaseFrom?: string;
   why: string;
 }
 

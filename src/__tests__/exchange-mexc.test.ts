@@ -390,6 +390,7 @@ describe('a copy on MEXC', () => {
     await push(w, { entries: [btcEntry(w as unknown as World)] });
     await push(w, { positions: [btcPosition(w as unknown as World)] });
     expect((await row(w))?.work).toMatchObject({ kind: 'ENTRY', fillOrKill: 'chase' });
+    expect((await row(w))?.work?.chaseFrom).toBeUndefined();
     // The book is 1.7% past his price: nothing is sent.
     await pass(w);
     expect(creates(w.fake)).toEqual([]);
@@ -401,6 +402,36 @@ describe('a copy on MEXC', () => {
     expect(creates(w.fake)[0]).toMatchObject({ type: 4, price: 59050.1, vol: 95 });
     expect(w.fake.held.get('BTC-USDT')!.contracts.toString()).toBe('95');
     expect(w.fake.unprotected()).toEqual([]);
+  });
+
+  it('chases from the paper book\'s own fill when it entered past his price, and risks no more than at his price', async () => {
+    // ryukxbt's BTC long of 21 Dec: the plan sent at the decision rested a limit at his price, and the
+    // engine, at its next bar's open, entered at the market above it. Chased from his price, the cap was
+    // under the paper's own fill and the entry was given up.
+    const w = await mexcWorld();
+    await push(w, { entries: [btcEntry(w as unknown as World)] });
+    await push(w, { positions: [btcPosition(w as unknown as World, { entry: '59900' })] });
+    expect((await row(w))?.work).toMatchObject({ kind: 'ENTRY', fillOrKill: 'chase', anchor: '59000', chaseFrom: '59900' });
+    expect(w.store.events.some(event => /entered at 59900, past his 59000.*at most 0\.2% past 59900.*sized to risk no more than at 59000/.test(event.text))).toBe(true);
+    // The ask, 60,000.1, is within 0.2% of 59,900 (up to 60,019.8), though 1.7% past his 59,000: one
+    // fill-or-kill limit at the ask, sized so it loses at the stop no more than 100 contracts from his
+    // price would (100 × 1,000 = 100,000 over 2,000.1 a contract: 49).
+    await pass(w);
+    expect(creates(w.fake)).toHaveLength(1);
+    expect(creates(w.fake)[0]).toMatchObject({ type: 4, side: 1, price: 60000.1, vol: 49, stopLossPrice: 58000 });
+    expect(w.fake.held.get('BTC-USDT')!.contracts.toString()).toBe('49');
+    expect(w.fake.unprotected()).toEqual([]);
+  });
+
+  it('never chases past 0.2% of the paper book\'s own fill', async () => {
+    const w = await mexcWorld();
+    await push(w, { entries: [btcEntry(w as unknown as World)] });
+    // The paper book entered at 59,800: the ask at 60,000.1 is 0.34% past it.
+    await push(w, { positions: [btcPosition(w as unknown as World, { entry: '59800' })] });
+    for (let i = 0; i < 7; i++) await pass(w);
+    expect(creates(w.fake)).toEqual([]);
+    expect(await row(w)).toBeUndefined();
+    expect(w.store.events.some(event => /did not fill as a fill-or-kill limit at up to 59919\.6/.test(event.text))).toBe(true);
   });
 
   it('gives a chase up after a minute when the book never comes within reach', async () => {

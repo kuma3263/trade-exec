@@ -168,11 +168,21 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
         // and every later part of his was off by it.
         want = { ...want, positionKey: paper.key, refSize: paper.entered, entered: paper.entered, updatedAt: now };
         // On an exchange whose entries are fill-or-kill, nothing of ours rested at his price: once the
-        // paper book filled it, the entry goes at the book, at most `entryChaseMax` past his price, for
-        // `entryChaseSeconds`, as an entry the exchange cancelled on arrival does (`placeLimit`).
+        // paper book filled it, the entry goes at the book, at most `entryChaseMax` past what the paper
+        // book paid, for `entryChaseSeconds`, as an entry the exchange cancelled on arrival does
+        // (`placeLimit`). What it paid is his price, or its own fill when that is worse: the plan sent at
+        // the decision can rest a limit at his price while the engine, at its next bar's open, finds the
+        // price within its chase and enters at the market (ryukxbt's BTC long of 21 Dec: planned at his
+        // 45,056.2, filled at 45,182.2; chased from his price, the cap of 45,146.3 was under the paper's
+        // own fill and the entry was given up). The risk stays sized from his price (`anchor`).
         if (want.work?.kind === 'ENTRY' && want.work.fillOrKill === 'rest') {
-          want = { ...want, work: { ...want.work, fillOrKill: 'chase', since: now, giveUpAt: now + ctx.limits.entryChaseMs } };
-          say('info', 'SNAPSHOT', `${instId}: the paper book filled his limit at ${want.work!.anchor}; entering at the book with fill-or-kill limits, at most ${ctx.limits.entryChaseMax.mul(100).toString()}% past it, for ${Math.round(ctx.limits.entryChaseMs / 1000)} s`, { instId, key: paper.key });
+          const his = want.work.anchor;
+          const filled = d(paper.entry);
+          const worse = his !== null && (paper.direction === 'LONG' ? filled.gt(d(his)) : filled.lt(d(his)));
+          const from = worse ? plain(filled) : (his ?? plain(filled));
+          want = { ...want, work: { ...want.work, fillOrKill: 'chase', since: now, giveUpAt: now + ctx.limits.entryChaseMs, ...(worse ? { chaseFrom: from } : {}) } };
+          const what = worse ? `entered at ${from}, past his ${his}` : `filled his limit at ${from}`;
+          say('info', 'SNAPSHOT', `${instId}: the paper book ${what}; entering at the book with fill-or-kill limits, at most ${ctx.limits.entryChaseMax.mul(100).toString()}% past ${from}, for ${Math.round(ctx.limits.entryChaseMs / 1000)} s${worse ? `, sized to risk no more than at ${his}` : ''}`, { instId, key: paper.key });
         }
         await store.setDesired(trader, want);
       } else {
