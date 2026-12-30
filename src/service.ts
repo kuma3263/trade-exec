@@ -85,7 +85,7 @@ export class ExecService {
     const taken = newSource || store.source() === null || snapshot.seq > store.lastSeq();
     if (taken) {
       if (newSource) {
-        await store.event({ trader: null, kind: 'SNAPSHOT', level: 'warn', text: `snapshots now come from another engine account (${snapshot.source}); what the old one held is moved to the new one's books` }, now);
+        await store.event({ trader: null, kind: 'SNAPSHOT', level: 'warn', text: `snapshots now come from another engine account (${snapshot.source}); what the old one held is moved to the new one's books`, code: 'NEW_ENGINE' }, now);
         log.warn('a new engine account', { source: snapshot.source });
       }
       store.setSnapshot(snapshot.source, snapshot.seq, { traders: snapshot.followed, at: now });
@@ -121,16 +121,17 @@ export class ExecService {
           text: first
             ? `the engine does not follow ${trader}, whom the config names: nothing new of his will come (a trader's name is as the engine writes it; it follows ${snapshot.followed.join(', ') || 'no one'})${open ? '; his open trades are still managed' : ''}`
             : `the engine no longer follows ${trader}: no new trade of his comes${open ? '; his open trades are still managed until they close' : ''}`,
+          code: 'NOT_FOLLOWED',
         }, now);
       } else if (!first) {
-        await store.event({ trader, kind: 'SNAPSHOT', level: 'info', text: `the engine follows ${trader} again` }, now);
+        await store.event({ trader, kind: 'SNAPSHOT', level: 'info', text: `the engine follows ${trader} again`, code: 'OK' }, now);
       }
       account.followed = followed;
     }
     const books = snapshot.traders[trader];
     const noBook = books && !books[account.strategy] ? `the engine sent ${trader}'s ${Object.keys(books).join(', ') || 'no'} book${Object.keys(books).length === 1 ? '' : 's'}, not ${account.strategy}` : null;
     if (noBook !== account.noBook) {
-      if (noBook) await store.event({ trader, kind: 'SNAPSHOT', level: 'error', text: `${noBook}: his sub-account is left as it is` }, now);
+      if (noBook) await store.event({ trader, kind: 'SNAPSHOT', level: 'error', text: `${noBook}: his sub-account is left as it is`, code: 'NO_BOOK' }, now);
       account.noBook = noBook;
     }
   }
@@ -174,14 +175,14 @@ export class ExecService {
 
   async halt(trader: string | null, reason: string): Promise<void> {
     await this.ctx.store.setHalted(trader ?? ALL, reason, this.ctx.now());
-    await this.ctx.store.event({ trader, kind: 'HALT', level: 'warn', text: `new entries halted${trader ? ` for ${trader}` : ' for every sub-account'}: ${reason}` }, this.ctx.now());
+    await this.ctx.store.event({ trader, kind: 'HALT', level: 'warn', text: `new entries halted${trader ? ` for ${trader}` : ' for every sub-account'}: ${reason}`, code: 'HALTED' }, this.ctx.now());
   }
 
   async resume(trader: string | null): Promise<void> {
     await this.ctx.store.setHalted(trader ?? ALL, null, this.ctx.now());
     if (trader) this.accounts.get(trader)?.strangers.clear();
     else for (const account of this.accounts.values()) account.strangers.clear();
-    await this.ctx.store.event({ trader, kind: 'HALT', level: 'info', text: `new entries allowed again${trader ? ` for ${trader}` : ''}` }, this.ctx.now());
+    await this.ctx.store.event({ trader, kind: 'HALT', level: 'info', text: `new entries allowed again${trader ? ` for ${trader}` : ''}`, code: 'OK' }, this.ctx.now());
   }
 
   /** What each sub-account holds on the exchange now, read through its quiet client: positions with their stops, resting entries. */

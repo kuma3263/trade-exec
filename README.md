@@ -701,10 +701,58 @@ Every `/v1` route needs the engine's signature (Ed25519, `src/auth.ts`); `/healt
 | `GET /health` | Up, and every sub-account checked in the last 2 minutes |
 | `PUT /v1/snapshot` | The engine's books → `{ name, taken, seq, exchange, accounts, errors }`, each account with its trader's `strategy` |
 | `GET /v1/status` | Per sub-account: its strategy and `riskPercent`, ready, halted, followed by the engine, its book in the last snapshot, last check |
-| `GET /v1/events?after=N&limit=200` | What the copy did: orders, fills, positions, protection, halts, errors (the last 1,000, in memory; each is in the log too) |
+| `GET /v1/events?after=N&limit=200` | What the copy did: orders, fills, positions, protection, halts, errors, each warning and error with its [code](#reason-codes) (the last 1,000, in memory; each is in the log too) |
 | `GET /v1/positions` | What each sub-account holds now (and its strategy), with its stops and resting orders |
 | `POST /v1/halt` `{ trader?, reason }` | No new entries (exits still run) |
 | `POST /v1/resume` `{ trader? }` | |
+
+## Reason codes
+
+Every warning and error a copy reports carries a short code: in the engine's Discord message (its title
+and its line, `ERROR EXCH_DOWN: reconcile failed: …`), in `/v1/events` and in the log. The text after it
+has the detail.
+
+| Code | What it means |
+| --- | --- |
+| `OK` | What failed before works again |
+| `NET` | This copy could not reach the exchange: its internet, Wi-Fi or DNS |
+| `TIMEOUT` | The exchange did not answer in time |
+| `EXCH_DOWN` | The exchange answered with a server error of its own |
+| `EXCH_BUSY` | The exchange turned the request away for now (busy, or the clock) |
+| `RATE_LIMIT` | Too many requests |
+| `IP_BLOCKED` | The exchange refused this address (too many requests, or a place it does not serve) |
+| `KEY_REFUSED` | The exchange refused the key: nothing more is sent for that trader until a restart |
+| `UNSURE` | A request may or may not have gone through: it is looked up before it is sent again |
+| `REFUSED` | The exchange said no, for the reason in the text |
+| `INTERNAL` | Something in trade-exec itself, not the exchange |
+| `PAST_STOP` | The price is already past the stop |
+| `TOO_LATE` | The paper trade opened too long ago to enter now |
+| `TOO_SMALL` | Under the exchange's smallest order |
+| `NO_FUNDS` | Not enough USDT in the sub-account |
+| `BAD_PRICE` | The entry has no price, or is on the wrong side of its stop |
+| `LEVERAGE` | More leverage than the exchange allows on this coin |
+| `NO_RISK` | The engine sent no usable risk, so the size can't be worked out |
+| `COIN_BUSY` | The sub-account already has a position or an entry on this coin |
+| `NOT_FILLED` | The entry did not fill in time and was given up |
+| `PRICE_RAN` | The price ran too far from the paper entry to chase |
+| `CROSSED` | The exchange cancelled a post-only entry on arrival: it goes at the book instead |
+| `ENTRY_GONE` | The resting entry is gone from the exchange with nothing held |
+| `HALTED` | New entries are halted |
+| `NOT_READY` | The sub-account is not ready, so nothing is entered |
+| `NO_ADD` | The paper trade was added to; a copy never adds |
+| `NO_STOP` | A position or an entry was found with no stop |
+| `STOP_FIXED` | The stop on the exchange was not the paper one, and was put right |
+| `UNKNOWN_POSITION` | A position the engine doesn't know: new entries are halted |
+| `UNKNOWN_ORDER` | An entry the engine did not ask for was cancelled |
+| `NOT_FOLLOWED` | The engine does not follow this trader |
+| `NO_BOOK` | The engine sent no book for this trader's strategy |
+| `NEW_ENGINE` | Snapshots now come from another engine account |
+| `NEW_STRATEGY` | The trader's strategy was changed |
+| `TRIMMED` | Too many events for one answer: the oldest were left out |
+
+The codes are in `src/reasons.ts`. When a copy can't be reached at all, the engine gives the code itself:
+`COPY_OFF` (nothing answers at its address: the service is stopped), `NET`, `TIMEOUT`, `TLS` (its
+certificate), `BAD_SIGNATURE` (401), `BAD_FORMAT` (400), `HTTP_` and the status, or `BAD_ANSWER`.
 
 ## When it won't start
 

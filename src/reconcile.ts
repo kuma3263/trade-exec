@@ -22,6 +22,7 @@ import { d, plain } from './decimal';
 import { ExchangeError } from './exchange/errors';
 import { ensureStop, ensureTp, startExit } from './executor';
 import { advance, cleanUp, closeNow, derivedId, type Orders, type Step } from './working';
+import { type ReasonCode, reasonOf } from './reasons';
 import type { NewEvent } from './store';
 import { toErrorMessage } from './util';
 
@@ -32,12 +33,12 @@ export async function reconcile(account: Account, ctx: ExecContext): Promise<voi
   const { trader } = account;
   const client = account.quiet;
   const events: NewEvent[] = [];
-  const say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data: Record<string, unknown> = {}) => events.push({ trader, kind, level, text, data });
+  const say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data: Record<string, unknown> = {}, code?: ReasonCode) => events.push({ trader, kind, level, text, data, code });
   /** One step of a limit being worked at the market, reported when it did something or ended. */
   const work = async (kind: 'ENTRY' | 'EXIT', instId: string, stamp: string) => {
     const orders: Orders = [];
     const step = await advance(account, client, ctx, instId, orders);
-    if (step.state === 'gave-up') say('error', 'RECONCILE', `${instId}: the entry at the market was given up, so this sub-account differs from the paper book: ${step.detail}`, { instId, orders });
+    if (step.state === 'gave-up') say('error', 'RECONCILE', `${instId}: the entry at the market was given up, so this sub-account differs from the paper book: ${step.detail}`, { instId, orders }, step.code);
     else if (orders.length || step.state === 'done') say('info', 'RECONCILE', `${instId}: ${kind === 'ENTRY' ? 'entry' : 'close'} ${step.state === 'done' ? 'done' : 'worked'}: ${step.detail}`, { instId, orders });
     if (kind === 'ENTRY' && step.state !== 'working') await tpAfterEntry(instId, stamp);
   };
@@ -79,14 +80,14 @@ export async function reconcile(account: Account, ctx: ExecContext): Promise<voi
         if (!want || (want.direction === 'LONG') !== long) {
           if (!live.length) {
             await closeNow(client, await account.instruments.get(instId), instId, held.contracts, ctx.limits.crossCap, derivedId(stamp, 'unprotected'), orders);
-            say('error', 'PROTECTION', `${instId}: a position the engine doesn't know had no stop: closing it with a limit across the spread`, { instId, contracts: held.contracts, orders });
+            say('error', 'PROTECTION', `${instId}: a position the engine doesn't know had no stop: closing it with a limit across the spread`, { instId, contracts: held.contracts, orders }, 'NO_STOP');
             continue;
           }
           if (!account.strangers.has(instId)) {
             account.strangers.add(instId);
             const reason = `a position the engine doesn't know is open on ${instId}`;
             await ctx.store.setHalted(trader, reason, ctx.now());
-            say('error', 'RECONCILE', `${instId}: ${reason} (${held.contracts} contracts, with a stop): new entries halted until a person looks`, { instId, contracts: held.contracts });
+            say('error', 'RECONCILE', `${instId}: ${reason} (${held.contracts} contracts, with a stop): new entries halted until a person looks`, { instId, contracts: held.contracts }, 'UNKNOWN_POSITION');
           }
           continue;
         }
@@ -97,8 +98,8 @@ export async function reconcile(account: Account, ctx: ExecContext): Promise<voi
             closing = await startExit(account, client, ctx, instId, { keep: d(0), crossNow: true, seed: derivedId(stamp, 'past'), why: `the price was past the stop ${want.stop}` }, orders);
           }
           const what = closing ? `the price was past ${want.stop}: ${closing.detail}` : outcome === 'placed' ? `stop placed at ${want.stop}` : outcome;
-          if (!live.length) say('error', 'PROTECTION', `${instId}: the position had no stop on the exchange: ${what}`, { instId, orders });
-          else say('warn', 'PROTECTION', `${instId}: the stop on the exchange was at ${live.map(row => row.trigger).join(', ')}, the engine's is ${want.stop}: ${what}`, { instId, orders });
+          if (!live.length) say('error', 'PROTECTION', `${instId}: the position had no stop on the exchange: ${what}`, { instId, orders }, 'NO_STOP');
+          else say('warn', 'PROTECTION', `${instId}: the stop on the exchange was at ${live.map(row => row.trigger).join(', ')}, the engine's is ${want.stop}: ${what}`, { instId, orders }, 'STOP_FIXED');
           if (closing) continue;
         }
         if (want.work) {
@@ -131,7 +132,7 @@ export async function reconcile(account: Account, ctx: ExecContext): Promise<voi
           } catch (error) {
             if (!(error instanceof ExchangeError)) throw error;
           }
-          say(entry.stop ? 'warn' : 'error', 'RECONCILE', `${instId}: cancelled a resting entry ${entry.stop ? 'the engine did not ask for' : 'with no stop'}`, { instId, orderId: entry.orderId });
+          say(entry.stop ? 'warn' : 'error', 'RECONCILE', `${instId}: cancelled a resting entry ${entry.stop ? 'the engine did not ask for' : 'with no stop'}`, { instId, orderId: entry.orderId }, entry.stop ? 'UNKNOWN_ORDER' : 'NO_STOP');
         }
         continue;
       }
@@ -163,11 +164,12 @@ export async function reconcile(account: Account, ctx: ExecContext): Promise<voi
         say('info', 'FILL', `${fill.instId}: ${fill.side} ${fill.contracts} contracts at ${fill.price}`, { ...fill });
       }
     }
+    if (account.lastError !== null) say('info', 'ERROR', 'the checks of the sub-account go through again', {}, 'OK');
     account.lastError = null;
     account.lastReconcileAt = ctx.now();
   } catch (error) {
     const message = toErrorMessage(error);
-    if (account.lastError !== message) say('error', 'ERROR', `reconcile failed: ${message}`);
+    if (account.lastError !== message) say('error', 'ERROR', `reconcile failed: ${message}`, {}, reasonOf(error));
     account.lastError = message;
   } finally {
     for (const event of events) await ctx.store.event(event, ctx.now());

@@ -28,6 +28,7 @@ import { d, Dec, floorTo, plain, ZERO } from './decimal';
 import { DuplicateClientId, isRefusal } from './exchange/errors';
 import { coinOf, contractsFor, priceOn, smallestAt } from './exchange/instruments';
 import type { Exchange } from './exchange/types';
+import { type ReasonCode, reasonOf } from './reasons';
 import { riskSize } from './sizing';
 import type { DesiredRow } from './store';
 import { sleep as realSleep } from './util';
@@ -75,6 +76,8 @@ export interface EntryOutcome {
   /** `crossed`: a post-only limit the exchange cancelled on arrival because it would have crossed the book. */
   state: 'placed' | 'working' | 'refused' | 'crossed';
   detail: string;
+  /** `refused`: why, in one word. */
+  code?: ReasonCode;
   orders: Orders;
 }
 
@@ -87,7 +90,7 @@ const ENTRY_FEE_ROOM = d('0.001');
 /** Places an entry. A refusal (too small, past its stop, the exchange said no) is an outcome; a failure that may have reached the exchange throws. */
 export async function placeEntry(account: Account, ctx: ExecContext, args: EntryArgs): Promise<EntryOutcome> {
   const orders: Orders = [];
-  const refused = (detail: string): EntryOutcome => ({ state: 'refused', detail, orders });
+  const refused = (code: ReasonCode, detail: string): EntryOutcome => ({ state: 'refused', code, detail, orders });
   const { client } = account;
   const { instId, direction } = args;
   const long = direction === 'LONG';
@@ -99,23 +102,23 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     client.positions(instId), client.openOrders(instId), account.instruments.get(instId), client.balance(), client.ticker(instId),
   ]);
   // A copy never adds to a position (the owner's rule, 2026-12-11): an entry opens one, or nothing.
-  if (positions[0]) return refused('the sub-account already holds a position on this coin');
-  if (pending.some(order => !order.reduceOnly)) return refused('an entry already rests on this coin');
-  if (args.leverage > spec.maxLeverage) return refused(`the exchange allows at most ${spec.maxLeverage}x on ${instId}`);
+  if (positions[0]) return refused('COIN_BUSY', 'the sub-account already holds a position on this coin');
+  if (pending.some(order => !order.reduceOnly)) return refused('COIN_BUSY', 'an entry already rests on this coin');
+  if (args.leverage > spec.maxLeverage) return refused('LEVERAGE', `the exchange allows at most ${spec.maxLeverage}x on ${instId}`);
   const last = d(ticker.last);
   const stop = priceOn(spec, d(args.stop));
-  if (long ? last.lte(stop) : last.gte(stop)) return refused(`the price ${ticker.last} is already past the stop ${stop}`);
+  if (long ? last.lte(stop) : last.gte(stop)) return refused('PAST_STOP', `the price ${ticker.last} is already past the stop ${stop}`);
 
   // Its own size (the owner's rule of 2026-12-17: from this sub-account's equity and settings, the entry,
   // the stop and his R; never from the paper book's size or equity): the size whose stop hit costs the
   // trader's riskPercent of the equity × his R, fees and the stop's slippage included.
-  if (args.risk === undefined) return refused('the engine sent no risk for this trade (an engine from before 2026-12-17), so its size can\'t be worked out here');
+  if (args.risk === undefined) return refused('NO_RISK', 'the engine sent no risk for this trade (an engine from before 2026-12-17), so its size can\'t be worked out here');
   const hisRisk = Dec.min(d(args.risk), d(1));
-  if (!hisRisk.gt(0)) return refused(`the engine sent a risk of ${args.risk}R`);
-  if (!d(equity).gt(0)) return refused(`the sub-account has no equity to risk (${equity} USDT)`);
+  if (!hisRisk.gt(0)) return refused('NO_RISK', `the engine sent a risk of ${args.risk}R`);
+  if (!d(equity).gt(0)) return refused('NO_FUNDS', `the sub-account has no equity to risk (${equity} USDT)`);
   const from = args.kind === 'LIMIT' ? args.price : args.anchor;
-  if (!from) return refused('no price to size it from');
-  if (long ? d(from).lte(stop) : d(from).gte(stop)) return refused(`the entry ${from} is not ${long ? 'above' : 'below'} the stop ${stop}`);
+  if (!from) return refused('BAD_PRICE', 'no price to size it from');
+  if (long ? d(from).lte(stop) : d(from).gte(stop)) return refused('BAD_PRICE', `the entry ${from} is not ${long ? 'above' : 'below'} the stop ${stop}`);
   const coinName = instId.replace(/-USDT$/, '');
   const percent = account.riskPercent;
   // A fill-or-kill entry takes liquidity: the taker fee.
@@ -126,7 +129,7 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
   const riskText = `${sized.budget.toFixed(2)} USDT at its stop (${plain(percent)}% of the sub-account's ${d(equity).toFixed(2)} USDT${hisRisk.eq(1) ? '' : ` × his ${plain(hisRisk)}R`})`;
   let contracts = contractsFor(spec, sized.coins);
   if (contracts.isZero()) {
-    return refused(`too small for the exchange: risking ${riskText} buys ${plain(sized.coins.toDecimalPlaces(8))} ${coinName}, under its minimum of ${plain(coinOf(spec, spec.minSize))}`);
+    return refused('TOO_SMALL', `too small for the exchange: risking ${riskText} buys ${plain(sized.coins.toDecimalPlaces(8))} ${coinName}, under its minimum of ${plain(coinOf(spec, spec.minSize))}`);
   }
 
   let orderType: 'limit' | 'post_only';
@@ -148,12 +151,12 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     orderType = 'post_only';
     price = priceAtMarket(spec, side, ticker, 'join', ctx.limits.crossCap);
   }
-  if (long ? d(price).lte(stop) : d(price).gte(stop)) return refused(`the entry ${price} is not ${long ? 'above' : 'below'} the stop ${stop}`);
+  if (long ? d(price).lte(stop) : d(price).gte(stop)) return refused('BAD_PRICE', `the entry ${price} is not ${long ? 'above' : 'below'} the stop ${stop}`);
   // The exchange's smallest order at this price: more than its minimum in contracts where it also has a
   // minimum value (MEXC: 5 USDT).
   const smallest = smallestAt(spec, d(price));
   if (contracts.lt(smallest)) {
-    return refused(`too small for the exchange: risking ${riskText} buys ${plain(coinOf(spec, contracts))} ${coinName}, worth ${coinOf(spec, contracts).mul(d(price)).toFixed(2)} USDT at ${price}, under its smallest order of ${plain(coinOf(spec, smallest))} ${coinName}${spec.minNotional ? ` (it takes no order worth under ${plain(spec.minNotional)} USDT)` : ''}`);
+    return refused('TOO_SMALL', `too small for the exchange: risking ${riskText} buys ${plain(coinOf(spec, contracts))} ${coinName}, worth ${coinOf(spec, contracts).mul(d(price)).toFixed(2)} USDT at ${price}, under its smallest order of ${plain(coinOf(spec, smallest))} ${coinName}${spec.minNotional ? ` (it takes no order worth under ${plain(spec.minNotional)} USDT)` : ''}`);
   }
   // Its margin and entry fee come out of the room the sub-account has: at most maxMarginShare of its
   // equity, and no more than is available. A size over it is shrunk to fit, so it risks less than it
@@ -169,7 +172,7 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
   if (contracts.mul(perContract).gt(room)) {
     const fits = floorTo(Dec.max(ZERO, room).div(perContract), spec.lotSize);
     if (fits.lt(smallest)) {
-      return refused(`its margin and fee, ${contracts.mul(perContract).toFixed(2)} USDT, are more than ${roomText}, and even the smallest entry (${plain(smallest)} contract${smallest.eq(1) ? '' : 's'}, ${smallest.mul(perContract).toFixed(2)} USDT) doesn't fit`);
+      return refused('NO_FUNDS', `its margin and fee, ${contracts.mul(perContract).toFixed(2)} USDT, are more than ${roomText}, and even the smallest entry (${plain(smallest)} contract${smallest.eq(1) ? '' : 's'}, ${smallest.mul(perContract).toFixed(2)} USDT) doesn't fit`);
     }
     shrunk = `; shrunk from ${plain(contracts)} contracts to fit ${roomText}, so it risks less than it was sized for`;
     contracts = fits;
@@ -198,7 +201,7 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
       },
     });
     const step = await advance(account, client, ctx, instId, orders);
-    if (step.state === 'gave-up') return refused(step.detail);
+    if (step.state === 'gave-up') return refused(step.code ?? 'NOT_FILLED', step.detail);
     return { state: step.state === 'done' ? 'placed' : 'working', detail: `${what}: ${side} ${sizeText}, stop ${stop}, as fill-or-kill limits at up to ${price}; ${step.detail}`, orders };
   }
 
@@ -209,7 +212,7 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
       work: { kind: 'ENTRY', clientOrderId: null, seed: args.id, n: 0, size: plain(contracts), since: now, crossAt: null, giveUpAt: now + ctx.limits.entryChaseMs, anchor: args.anchor ?? null, capRisk: true, why: what },
     });
     const step = await advance(account, client, ctx, instId, orders);
-    if (step.state === 'gave-up') return refused(step.detail);
+    if (step.state === 'gave-up') return refused(step.code ?? 'NOT_FILLED', step.detail);
     return { state: 'working', detail: `${what}: ${side} ${sizeText}, stop ${stop}; ${step.detail}`, orders };
   }
 
@@ -225,7 +228,7 @@ export async function placeEntry(account: Account, ctx: ExecContext, args: Entry
     }
     if (isRefusal(error)) {
       await ctx.store.clearDesired(account.trader, instId);
-      return refused(`the exchange refused it: ${error.message}`);
+      return refused(reasonOf(error), `the exchange refused it: ${error.message}`);
     }
     throw error;
   }

@@ -32,6 +32,7 @@ import { DuplicateClientId, isRefusal } from './exchange/errors';
 import { priceOn, smallestAt, type Spec } from './exchange/instruments';
 import type { Exchange, NewOrder, OrderInfo } from './exchange/types';
 import { d, Dec, floorTo, plain, ZERO } from './decimal';
+import type { ReasonCode } from './reasons';
 import type { DesiredRow, Work } from './store';
 import { createHash } from 'node:crypto';
 
@@ -80,6 +81,8 @@ export async function cleanUp(client: Exchange, instId: string, orders: Orders):
 export interface Step {
   state: 'working' | 'done' | 'gave-up';
   detail: string;
+  /** `gave-up`: why, in one word. */
+  code?: ReasonCode;
 }
 
 /**
@@ -159,6 +162,7 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
     else await ctx.store.clearDesired(account.trader, instId);
     return { state, detail };
   };
+  const gaveUp = async (code: ReasonCode, detail: string): Promise<Step> => ({ ...(await finish('gave-up', detail)), code });
   if (missing.lt(spec.minSize)) return finish('done', `filled: ${plain(heldSize)} contracts held`);
   if (work.fillOrKill) {
     const mode = work.fillOrKill;
@@ -177,13 +181,13 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
     const smallest = smallestAt(spec, d(limitPrice));
     if (missing.lt(smallest)) {
       if (held) return finish('done', `filled: ${plain(heldSize)} contracts held; the ${plain(missing)} left are under the exchange's smallest order at ${limitPrice}`);
-      return finish('gave-up', `${plain(missing)} contracts at ${limitPrice} are under the exchange's smallest order (${plain(smallest)})`);
+      return gaveUp('TOO_SMALL', `${plain(missing)} contracts at ${limitPrice} are under the exchange's smallest order (${plain(smallest)})`);
     }
     if (work.giveUpAt !== null && now >= work.giveUpAt) {
-      return finish('gave-up', `the entry did not fill as a fill-or-kill limit at up to ${limitPrice} within ${Math.round((work.giveUpAt - work.since) / 1000)} s${partly}`);
+      return gaveUp('NOT_FILLED', `the entry did not fill as a fill-or-kill limit at up to ${limitPrice} within ${Math.round((work.giveUpAt - work.since) / 1000)} s${partly}`);
     }
     if (long ? far.lte(d(want.stop)) : far.gte(d(want.stop))) {
-      if (mode === 'chase') return finish('gave-up', `the price ${plain(far)} is past the stop ${want.stop}${partly}`);
+      if (mode === 'chase') return gaveUp('PAST_STOP', `the price ${plain(far)} is past the stop ${want.stop}${partly}`);
       return { state: 'working', detail: `waiting: the price ${plain(far)} is past his stop ${want.stop}` };
     }
     if (long ? far.gt(d(cap)) : far.lt(d(cap))) {
@@ -227,11 +231,11 @@ export async function advance(account: Account, client: Exchange, ctx: ExecConte
   const anchor = d(work.anchor ?? price);
   const against = (long ? d(price).minus(anchor) : anchor.minus(d(price))).div(anchor);
   const partly = held ? `; ${plain(heldSize)} of ${work.size} contracts filled` : '';
-  if (work.giveUpAt !== null && now >= work.giveUpAt) return finish('gave-up', `the entry did not fill as a limit within ${Math.round((work.giveUpAt - work.since) / 1000)} s${partly}`);
+  if (work.giveUpAt !== null && now >= work.giveUpAt) return gaveUp('NOT_FILLED', `the entry did not fill as a limit within ${Math.round((work.giveUpAt - work.since) / 1000)} s${partly}`);
   if (against.gt(ctx.limits.entryChaseMax)) {
-    return finish('gave-up', `the book at ${price} is ${against.mul(100).toFixed(2)}% past the engine's ${plain(anchor)}; an entry is not chased past ${ctx.limits.entryChaseMax.mul(100).toString()}%${partly}`);
+    return gaveUp('PRICE_RAN', `the book at ${price} is ${against.mul(100).toFixed(2)}% past the engine's ${plain(anchor)}; an entry is not chased past ${ctx.limits.entryChaseMax.mul(100).toString()}%${partly}`);
   }
-  if (long ? d(price).lte(d(want.stop)) : d(price).gte(d(want.stop))) return finish('gave-up', `the price ${price} is past the stop ${want.stop}${partly}`);
+  if (long ? d(price).lte(d(want.stop)) : d(price).gte(d(want.stop))) return gaveUp('PAST_STOP', `the price ${price} is past the stop ${want.stop}${partly}`);
   // The risk it was sized for (`sizing.ts`, at the engine's price): a worse price than the engine's buys
   // fewer contracts (2026-12-11, the owner: "as long as the trades ... only risk 1R"). A better one never
   // buys more than the size it was given.

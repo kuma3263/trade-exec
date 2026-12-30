@@ -20,6 +20,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { dirname } from 'node:path';
 import type { Direction, EventKind, EventLevel, ExecEvent, SnapshotAnswer } from './contract';
 import { log } from './log';
+import type { ReasonCode } from './reasons';
 
 export interface DesiredRow {
   instId: string;
@@ -97,6 +98,8 @@ export interface NewEvent {
   level: EventLevel;
   text: string;
   data?: Record<string, unknown>;
+  /** Why, in one word: every warn and error has one, and the event that ends a failure (`OK`). */
+  code?: ReasonCode;
 }
 
 export interface FillRecord {
@@ -329,8 +332,8 @@ export class Store {
    * entries left no trace in the journal).
    */
   async event(event: NewEvent, at: number): Promise<void> {
-    log[event.level](event.text, { trader: event.trader, kind: event.kind, ...(event.data ?? {}) });
-    this.events.push({ seq: ++this.eventSeq, at, trader: event.trader, kind: event.kind, level: event.level, text: event.text, data: event.data ?? {} });
+    log[event.level](event.text, { trader: event.trader, kind: event.kind, ...(event.code ? { code: event.code } : {}), ...(event.data ?? {}) });
+    this.events.push({ seq: ++this.eventSeq, at, trader: event.trader, kind: event.kind, level: event.level, text: event.text, code: event.code ?? null, data: event.data ?? {} });
     if (this.events.length > EVENTS_KEPT) this.events.splice(0, this.events.length - EVENTS_KEPT);
   }
 
@@ -349,8 +352,8 @@ export class Store {
     const errors = fresh.filter(event => event.level === 'error').slice(-20).map(event => ({ at: event.at, trader: event.trader, text: event.text }));
     const kept = fresh.length > REPORTED_EVENTS ? fresh.slice(-(REPORTED_EVENTS - 1)) : fresh;
     const left = fresh.length - kept.length;
-    const events = kept.map(event => ({ at: event.at, trader: event.trader, kind: event.kind, level: event.level, text: event.text }));
-    if (left) events.unshift({ at: fresh[0].at, trader: null, kind: 'SNAPSHOT', level: 'warn', text: `${left} earlier event${left === 1 ? '' : 's'} left out of this answer (GET /v1/events on the copy has them)` });
+    const events: Required<Pick<SnapshotAnswer, 'events'>>['events'] = kept.map(event => ({ at: event.at, trader: event.trader, kind: event.kind, level: event.level, text: event.text, ...(event.code ? { code: event.code } : {}) }));
+    if (left) events.unshift({ at: fresh[0].at, trader: null, kind: 'SNAPSHOT', level: 'warn', text: `${left} earlier event${left === 1 ? '' : 's'} left out of this answer (GET /v1/events on the copy has them)`, code: 'TRIMMED' });
     return { errors, events };
   }
 }

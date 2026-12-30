@@ -381,7 +381,13 @@ a `stateFile` keeps it in memory. The event feed (the last 1,000) is kept in mem
 the events since the last one (`takeReport`: at most 50, the newest, after a note of how many were left
 out) and each sub-account's equity (the reconciler reads the balance once a minute, `EQUITY_EVERY_MS`);
 the engine posts them to its trade-exec Discord channel and shows them on its Health page (since
-2026-12-12, the owner's ask). `errors` stays in the answer for an older engine. Don't add a database: on AWS it
+2026-12-12, the owner's ask). `errors` stays in the answer for an older engine. **Every `warn` and
+`error` event has a reason code** (`src/reasons.ts`, 2026-12-25, the owner's ask: "a short reason code in
+the discord messages"), its own field and never part of the text: `reasonOf(error)` names what the
+exchange or the connection did (`NET`, `EXCH_DOWN`, `KEY_REFUSED`), and the rest are set where the thing
+happens (`PAST_STOP`, `NO_STOP`, `UNKNOWN_ORDER`). An event that ends a failure is `info` with `OK`: a failed
+check says when the checks go through again, as a failed read already did. A new warning or error needs a
+code, and a new code a row in the README's table (`reasons.test.ts` checks both). Don't add a database: on AWS it
 is the always-on cost this design avoids.
 
 ### The API
@@ -637,6 +643,7 @@ doesn't list is refused per entry (an error event), not by the client.
 | `src/exchange/types.ts` | `Exchange`, its neutral types and the promises every client keeps; `ExchangeFactory` |
 | `src/exchange/registry.ts` | `EXCHANGES`, `connectAccount` (every client guarded), key variable names |
 | `src/exchange/guard.ts` | The stop-loss rule and the limit-only rule; `guarded()` |
+| `src/reasons.ts` | The reason codes on warnings and errors, and `reasonOf` (an error's code) |
 | `src/exchange/errors.ts`, `gate.ts`, `instruments.ts` | The error kinds; request spacing; contract sizes and price steps |
 | `src/exchange/conformance.ts` | The exchange suite: 19 steps of a client on the exchange itself, 15 where entries are fill-or-kill (`STEPS`, `suiteSteps`, `FILL_OR_KILL_STEP`, `SUITE_VERSION`, `suitePassed`; `pnpm conformance`); a moved entry stop must keep our client id. With `fills: false`, only the steps where nothing can fill, then the clean-up (`pnpm verify`); `markSuiteFills`, its fills marked as already reported in the state file |
 | `src/exchanges/blofin/` | BloFin: the signed client (`client.ts`: allow-list, body check, codes), the factory (`index.ts`), the simulator for tests and dry mode (`fake.ts`) |

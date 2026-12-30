@@ -163,6 +163,8 @@ export interface ExecEvent {
   kind: EventKind;
   level: EventLevel;
   text: string;
+  /** The short reason of a warn or an error, and `OK` when what failed works again; null on the rest. */
+  code: string | null;
   data: Record<string, unknown>;
 }
 
@@ -195,9 +197,11 @@ export const snapshotAnswerSchema = z.object({
    * Everything the copy did or hit since the last answer, errors included, oldest first (at most 50:
    * the newest, after a note of how many were left out). The engine posts them to its trade-exec
    * channel, and reads these instead of `errors` when they are there. Optional: a copy from before
-   * 2026-12-12 sends none, and an older engine ignores them. `level` is info, warn or error.
+   * 2026-12-12 sends none, and an older engine ignores them. `level` is info, warn or error. `code` is
+   * the short reason of a warn or an error ("NET", "EXCH_DOWN": trade-exec `src/reasons.ts`), and "OK"
+   * when what failed works again; a copy from before 2026-12-25 sends none.
    */
-  events: z.array(z.object({ at: z.number(), trader: z.string().nullable(), kind: z.string(), level: z.string(), text: z.string() })).optional(),
+  events: z.array(z.object({ at: z.number(), trader: z.string().nullable(), kind: z.string(), level: z.string(), text: z.string(), code: z.string().max(24).optional() })).optional(),
 });
 
 export type SnapshotAnswer = z.infer<typeof snapshotAnswerSchema>;

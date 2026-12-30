@@ -118,7 +118,7 @@ async function serveCommand(flags: string[]): Promise<void> {
   for (const { trader, before, after } of changed) {
     await store.event({
       trader, kind: 'SNAPSHOT', level: 'warn',
-      text: `${trader}'s strategy changed from ${before} to ${after}: his sub-account now follows his ${after} book; a position that book no longer holds is closed, and one only it holds is entered only while it is new`,
+      text: `${trader}'s strategy changed from ${before} to ${after}: his sub-account now follows his ${after} book; a position that book no longer holds is closed, and one only it holds is entered only while it is new`, code: 'NEW_STRATEGY',
     }, Date.now());
   }
 

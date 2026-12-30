@@ -35,6 +35,7 @@ import { passes } from './exchange/errors';
 import { priceOn } from './exchange/instruments';
 import type { OrderInfo, PositionInfo } from './exchange/types';
 import { moveStop, placeEntry, setTakeProfit, startExit } from './executor';
+import { type ReasonCode, reasonOf } from './reasons';
 import type { DesiredRow, NewEvent } from './store';
 import { toErrorMessage } from './util';
 import { cleanUp, derivedId, type Orders } from './working';
@@ -52,16 +53,16 @@ const URGENT = /STOP|LIQUID/i;
 export async function converge(account: Account, ctx: ExecContext, input: ConvergeInput): Promise<void> {
   const { trader, client } = account;
   const events: NewEvent[] = [];
-  const say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data: Record<string, unknown> = {}) => events.push({ trader, kind, level, text, data });
+  const say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data: Record<string, unknown> = {}, code?: ReasonCode) => events.push({ trader, kind, level, text, data, code });
   // Converge runs every pass and every snapshot: an error that stays (a refused key, a coin that keeps
   // failing) is said once, again only when it changes, and its end once.
   const failing = account.convergeErrors;
-  const failed = (where: string, level: NewEvent['level'], text: string, data: Record<string, unknown> = {}) => {
-    if (failing.get(where) !== text) say(level, 'ERROR', text, data);
+  const failed = (where: string, level: NewEvent['level'], code: ReasonCode, text: string, data: Record<string, unknown> = {}) => {
+    if (failing.get(where) !== text) say(level, 'ERROR', text, data, code);
     failing.set(where, text);
   };
   const cleared = (where: string, text: string, data: Record<string, unknown> = {}) => {
-    if (failing.delete(where)) say('info', 'ERROR', text, data);
+    if (failing.delete(where)) say('info', 'ERROR', text, data, 'OK');
   };
   try {
     const [positions, pending, desired, halted] = await Promise.all([client.positions(), client.openOrders(), ctx.store.desired(trader), ctx.store.halted(trader)]);
@@ -80,7 +81,7 @@ export async function converge(account: Account, ctx: ExecContext, input: Conver
         }, say);
         cleared(instId, `${instId}: goes through again`, { instId });
       } catch (error) {
-        failed(instId, passes(error) ? 'warn' : 'error', `${instId}: ${toErrorMessage(error)}; tried again next pass`, { instId });
+        failed(instId, passes(error) ? 'warn' : 'error', reasonOf(error), `${instId}: ${toErrorMessage(error)}; tried again next pass`, { instId });
       }
     }
     // A coin no longer in play forgets its error: if it comes back failing, that is said again.
@@ -91,8 +92,8 @@ export async function converge(account: Account, ctx: ExecContext, input: Conver
       // and answer the engine "not ready", so it is not mistaken for a read that fails now and then.
       const why = `the exchange refused ${trader}'s key, so nothing more is sent for him until trade-exec is restarted: fix the key (or bind it to the address this copy connects from), then restart (${toErrorMessage(error)})`;
       account.notReady ??= why;
-      failed('', 'error', why);
-    } else failed('', 'error', `could not read the sub-account: ${toErrorMessage(error)}`);
+      failed('', 'error', 'KEY_REFUSED', why);
+    } else failed('', 'error', reasonOf(error), `could not read the sub-account: ${toErrorMessage(error)}`);
   } finally {
     for (const event of events) await ctx.store.event(event, ctx.now());
   }
@@ -108,7 +109,8 @@ interface Coin {
   halted: string | null;
 }
 
-type Say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data?: Record<string, unknown>) => void;
+type Say = (level: NewEvent['level'], kind: NewEvent['kind'], text: string, data?: Record<string, unknown>, code?: ReasonCode) => void;
+type Report = (level: NewEvent['level'], text: string, orders: Orders, code?: ReasonCode) => void;
 
 async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c: Coin, say: Say): Promise<void> {
   const { trader, client } = account;
@@ -117,7 +119,7 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
   let want = c.want;
   const now = ctx.now();
   const id = (...parts: string[]) => derivedId(input.source, trader, ...parts);
-  const report = (level: NewEvent['level'], text: string, orders: Orders) => say(level, 'ORDER', `${instId}: ${text}`, { instId, orders });
+  const report: Report = (level, text, orders, code) => say(level, 'ORDER', `${instId}: ${text}`, { instId, orders }, code);
   const heldLong = held ? Number(held.contracts) > 0 : null;
   const spec = await account.instruments.get(instId);
   /** Two prices the same on the exchange's tick. */
@@ -158,7 +160,7 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
         // A worked entry (`working.ts`) is placed again each pass, so it may be between orders.
         if (!held && want.work?.kind !== 'ENTRY' && !c.entries.some(order => order.clientOrderId === want!.entryId)) {
           await dropRow(null);
-          say('error', 'SNAPSHOT', `${instId}: the paper book's limit entry filled, but this sub-account's is gone from the exchange with nothing held: not entered at the market, so this sub-account differs from the paper book`, { instId, key: paper.key });
+          say('error', 'SNAPSHOT', `${instId}: the paper book's limit entry filled, but this sub-account's is gone from the exchange with nothing held: not entered at the market, so this sub-account differs from the paper book`, { instId, key: paper.key }, 'ENTRY_GONE');
           return;
         }
         // What this copy entered stands for what the paper book entered. The engine sizes its own entry
@@ -197,19 +199,19 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
       store.markSeen(trader, paper.key);
       const age = now - paper.openedAt;
       if (age > ctx.limits.maxEntryAgeMs) {
-        say('warn', 'SNAPSHOT', `${instId}: the paper book opened this ${paper.direction.toLowerCase()} ${Math.round(age / 1000)} s ago; an entry at the market is not sent after ${Math.round(ctx.limits.maxEntryAgeMs / 1000)} s`, { instId, key: paper.key });
+        say('warn', 'SNAPSHOT', `${instId}: the paper book opened this ${paper.direction.toLowerCase()} ${Math.round(age / 1000)} s ago; an entry at the market is not sent after ${Math.round(ctx.limits.maxEntryAgeMs / 1000)} s`, { instId, key: paper.key }, 'TOO_LATE');
         return;
       }
       const refusal = c.halted ? `entries are halted: ${c.halted}` : account.notReady ? `the sub-account is not ready: ${account.notReady}` : null;
       if (refusal) {
-        say('warn', 'SNAPSHOT', `${instId}: not entered: ${refusal}`, { instId, key: paper.key });
+        say('warn', 'SNAPSHOT', `${instId}: not entered: ${refusal}`, { instId, key: paper.key }, c.halted ? 'HALTED' : 'NOT_READY');
         return;
       }
       const placed = await placeEntry(account, ctx, {
         instId, direction: paper.direction, kind: 'OPEN', id: id(paper.key, 'open'), postOnly: true, leverage: paper.leverage, stop: paper.stop,
         risk: paper.risk, anchor: paper.entry, positionKey: paper.key, entryKey: null, refSize: paper.size, entered: paper.entered, tp: paper.tp,
       });
-      report(placed.state === 'refused' ? 'error' : 'info', placed.state === 'refused' ? `the entry at the market was refused, so this sub-account differs from the paper book: ${placed.detail}` : placed.detail, placed.orders);
+      report(placed.state === 'refused' ? 'error' : 'info', placed.state === 'refused' ? `the entry at the market was refused, so this sub-account differs from the paper book: ${placed.detail}` : placed.detail, placed.orders, placed.code);
       return;
     }
 
@@ -238,7 +240,7 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
     // a part he takes later is the same share here.
     if (!exiting && want.entered !== null && d(paper.entered).gt(d(want.entered))) {
       const added = d(paper.entered).minus(d(want.entered));
-      say('warn', 'SNAPSHOT', `${instId}: the paper book added ${plain(added)} to this position; a copy never adds, so it keeps the ${plain(d(held.contracts).abs())} contracts it holds`, { instId, key: paper.key });
+      say('warn', 'SNAPSHOT', `${instId}: the paper book added ${plain(added)} to this position; a copy never adds, so it keeps the ${plain(d(held.contracts).abs())} contracts it holds`, { instId, key: paper.key }, 'NO_ADD');
       want = { ...want, full: plain(d(held.contracts).abs()), refSize: paper.size, entered: paper.entered, updatedAt: now };
       await store.setDesired(trader, want);
     }
@@ -271,7 +273,7 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
           // Never reached the exchange (an answer lost on the way): placed again, with the same id.
           await placeLimit(account, ctx, input, entry, want.entryId, report);
         } else {
-          say('error', 'SNAPSHOT', `${instId}: the resting entry is gone from the exchange (${found.state}) with nothing held: not placed again, so this sub-account differs from the paper book`, { instId, key: entry.key });
+          say('error', 'SNAPSHOT', `${instId}: the resting entry is gone from the exchange (${found.state}) with nothing held: not placed again, so this sub-account differs from the paper book`, { instId, key: entry.key }, 'ENTRY_GONE');
         }
       }
       return;
@@ -305,14 +307,14 @@ async function coin(account: Account, ctx: ExecContext, input: ConvergeInput, c:
  * pass, given up after `entryChaseSeconds` or `entryChaseMax` past the paper's price). Before
  * 2026-12-11 one such cancel lost the trade (both of ryukxbt's demo entries that day).
  */
-async function placeLimit(account: Account, ctx: ExecContext, input: ConvergeInput, entry: EntryState, orderId: string, report: (level: NewEvent['level'], text: string, orders: Orders) => void): Promise<void> {
+async function placeLimit(account: Account, ctx: ExecContext, input: ConvergeInput, entry: EntryState, orderId: string, report: Report): Promise<void> {
   const placed = await placeEntry(account, ctx, {
     instId: entry.instId, direction: entry.direction, kind: 'LIMIT', id: orderId, price: entry.price, postOnly: entry.postOnly, leverage: entry.leverage, stop: entry.stop,
     risk: entry.risk, positionKey: null, entryKey: entry.key, refSize: entry.size, entered: entry.size, tp: entry.tp ?? null,
   });
   ctx.store.markSeen(account.trader, entry.key);
   if (placed.state !== 'crossed') {
-    report(placed.state === 'refused' ? 'error' : 'info', placed.state === 'refused' ? `the limit entry was refused, so this sub-account differs from the paper book: ${placed.detail}` : placed.detail, placed.orders);
+    report(placed.state === 'refused' ? 'error' : 'info', placed.state === 'refused' ? `the limit entry was refused, so this sub-account differs from the paper book: ${placed.detail}` : placed.detail, placed.orders, placed.code);
     return;
   }
   const worked = await placeEntry(account, ctx, {
@@ -324,6 +326,7 @@ async function placeLimit(account: Account, ctx: ExecContext, input: ConvergeInp
     worked.state === 'refused'
       ? `${placed.detail}; entering at the book instead was refused, so this sub-account differs from the paper book: ${worked.detail}`
       : `${placed.detail}; entering at the book instead: ${worked.detail}`,
-    [...placed.orders, ...worked.orders]
+    [...placed.orders, ...worked.orders],
+    worked.state === 'refused' ? worked.code : 'CROSSED'
   );
 }
